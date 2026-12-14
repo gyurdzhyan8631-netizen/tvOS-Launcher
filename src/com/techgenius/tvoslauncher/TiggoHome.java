@@ -1,5 +1,6 @@
 package com.techgenius.tvoslauncher;
 
+import android.animation.ValueAnimator;
 import android.app.ActivityOptions;
 import android.bluetooth.BluetoothAdapter;
 import android.content.ComponentName;
@@ -41,6 +42,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.animation.LinearInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -78,6 +80,8 @@ final class TiggoHome extends FrameLayout {
     private static final String PREF_DOCK = "tiggo9_dock3_";
     private static final String PREF_WALL = "tiggo9_wall";
     private static final String PREF_TILE_GLASS = "tiggo9_tile_glass";
+    private static final String PREF_LOGO_ON = "tiggo9_logo_on";
+    private static final String PREF_GREET_ON = "tiggo9_greet_on";
     private static final int WHITE = 0xFFFFFFFF;
 
     // Each entry lists alternative packages ("tv|phone"): the first one that is installed wins.
@@ -162,7 +166,6 @@ final class TiggoHome extends FrameLayout {
     private ImageView weatherIcon;
     private TextView dateView;
     private ImageView vpnView;
-    private View wifiView;
     private TextView hotspotBadge;
     private int hotspotClients = -1;
     private View btView;
@@ -193,6 +196,14 @@ final class TiggoHome extends FrameLayout {
     private long mDurationMs;
     private boolean mPlaying;
     private View dockView;
+    private DockWeatherView dockWeather;
+    private ValueAnimator dockPulse;
+    private ValueAnimator dockWave;
+    private int lastDockPulsePage = -1;
+    private View dockPulseTile;
+    private View logoView;
+    private TextView greetView;
+    private TextView cellText;
     private List<MainActivity.AppEntry> dockPool = new ArrayList<>();
     private FrameLayout promoLayer;
     private VideoView promoVideo;
@@ -246,9 +257,17 @@ final class TiggoHome extends FrameLayout {
     private int weatherTintShown;
     private FrameLayout ccLayer;
     private boolean ccOpen;
+    /** Coalesces backdrop recaptures while a page swipe is in progress. */
+    private long lastGlassScroll;
     // two home pages: "Живое небо" and the widget board; the dock stays in place
     static final String PREF_SKY_ON = "tiggo9_sky_on";
     static final String PREF_SKY_ANIM = "tiggo9_sky_anim";
+    static final String PREF_SKY_MOTION = "tiggo9_sky_motion";
+    static final String PREF_SKY_SEASON = "tiggo9_sky_season";
+    static final String PREF_SKY_TEST = "tiggo9_sky_test";
+    static final String PREF_SKY_TEST_THEME = "tiggo9_sky_test_theme";
+    static final String PREF_SKY_TEST_WEATHER = "tiggo9_sky_test_weather";
+    static final String PREF_SKY_TEST_MOTION = "tiggo9_sky_test_motion";
     static final String PREF_START_PAGE = "tiggo9_start_page";
     static final String PREF_BOARD_EDIT = "tiggo9_board_edit";
     private static final String PREF_LAST_PAGE = "tiggo9_last_page";
@@ -362,7 +381,8 @@ final class TiggoHome extends FrameLayout {
         layer.addView(pager, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        layer.addView(buildLogo(), pos(m(330), m(60), m(60), oy + m(34)));
+        View logo = buildLogo();
+        layer.addView(logo, pos(m(440), m(60), m(60), oy + m(34)));
         layer.addView(buildTopRight(), posEnd(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, m(39), oy + m(24)));
         island = new DynamicIsland(host, m(100f) / 100f);
@@ -376,7 +396,7 @@ final class TiggoHome extends FrameLayout {
 
         float ds = dockScale();
         float is = iconScale();
-        int dockW = Math.min(Math.round(w * 0.67f), m(1500));
+        int dockW = Math.min(Math.round(w * 0.62f), m(1500));
         int dockH = m(132 * ds);
         int dockTop = Math.max(m(560), h - dockH - m(60));
         // the navigation island sits next to the dock; the pair is centred on the screen
@@ -395,6 +415,13 @@ final class TiggoHome extends FrameLayout {
         boolean skyOn = host.prefs.getBoolean(PREF_SKY_ON, true);
         sky = null;
         if (skyOn) pager.addView(buildSkyPage());
+        if (sky != null) {
+            // the shore rises just above the dock and the bar floats on the lake, so the
+            // landscape is never hidden behind it
+            int shore = Math.round(h * 0.875f);
+            sky.setSceneLift(Math.max(0, shore - dockTop + m(48)));
+            sky.setDockTop(dockTop);
+        }
         FrameLayout boardHost = new FrameLayout(host);
         boardHost.setClipChildren(false);
         int ts = clockSize();
@@ -420,6 +447,19 @@ final class TiggoHome extends FrameLayout {
         dockLp.leftMargin = dockLeft;
         dockLp.topMargin = dockTop;
         layer.addView(buildDock(), dockLp);
+
+        // weather on the glass: snow lies on the bar, rain beads run down it
+        dockWeather = null;
+        if (sky != null) {
+            int over = m(26 * ds);
+            dockWeather = new DockWeatherView(host, m(1), over, m(44 * ds));
+            FrameLayout.LayoutParams dwLp = new FrameLayout.LayoutParams(dockW, dockH + over,
+                    Gravity.TOP | Gravity.START);
+            dwLp.leftMargin = dockLeft;
+            dwLp.topMargin = dockTop - over;
+            layer.addView(dockWeather, dwLp);
+            syncDockWeather();
+        }
         FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(navW, dockH, Gravity.TOP | Gravity.START);
         navLp.leftMargin = dockLeft + dockW + navGap;
         navLp.topMargin = dockTop;
@@ -440,9 +480,11 @@ final class TiggoHome extends FrameLayout {
         refreshStatus();
         int start = prevPage >= 0 ? prevPage : startPage();
         pager.setPage(Math.min(start, pager.getChildCount() - 1), false);
+        if (dockWeather != null) dockWeather.setPageActive(pager.current() == 0);
         island.setAlpha(sky != null && pager.current() == 0 ? 0f : 1f);
         post(this::refreshGlass);
         postDelayed(this::refreshGlass, 1200);
+        post(this::startDockPulse);
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -480,6 +522,9 @@ final class TiggoHome extends FrameLayout {
             host.prefs.edit().putBoolean("tiggo9_play_promo", false).apply();
             openPromo();
         }
+        // coming back from settings the overlays are closed: restore live glass and re-shoot it
+        syncGlassFlat();
+        postDelayed(TiggoHome.this::refreshGlass, 180);
     }
 
     // ------------------------------------------------------------------ metrics
@@ -534,6 +579,19 @@ final class TiggoHome extends FrameLayout {
         }
     }
 
+    /** A lighter liquid lens for the thin status capsules, so they barely dim the sky. */
+    private Drawable liquidAir(int radiusPx) {
+        try {
+            return new TiggoGlass(radiusPx, 0x140E1424, Math.max(1f, k * 1.6f), false, true);
+        } catch (Throwable t) {
+            Diag.report("liquidAir", t);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setColor(0x1F000000);
+            gd.setCornerRadius(radiusPx);
+            return gd;
+        }
+    }
+
     /** Glass over the softer, darker backdrop: menus and panels with a lot of text. */
 private Drawable heavyGlass(int radiusPx, int tint) {
     return new TiggoGlass(radiusPx, tint, Math.max(1f, k * 1.6f), true);
@@ -552,6 +610,15 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         boolean onSky = sky != null && pager != null && pager.current() == 0;
         TiggoGlass.capture(this, 3, onSky ? sky : null);  // wallpaper, clock, tint
         TiggoGlass.invalidateTree(this);
+    }
+
+    /**
+     * While an overlay, the drawer or a sheet is open the lens must not sample the sharp screen
+     * capture: the stale copy shows up as a "print" of the previous screen glued to the cards.
+     * Soft glass keeps the full refraction but sources it from the smooth, dimmed blur instead.
+     */
+    private void syncGlassFlat() {
+        TiggoGlass.softLens = isAllAppsOpen();
     }
 
     /** Glass background that shows a touch ripple. */
@@ -573,6 +640,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
 
     /** Small "pressed" squeeze on touch; never consumes the event, so clicks and long-presses still work. */
     private void pressScale(View v) {
+        v.setElevation(m(6));  // a soft iOS-style lift instead of flat panes
         v.setOnTouchListener((view, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -593,7 +661,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         TextView t = new TextView(host);
         t.setText(value);
         t.setTextColor(Color.WHITE);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, mockSize * k);
+        // the home type is a touch larger overall, as asked, while keeping the same layout rhythm
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, mockSize * k * 1.15f);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setTypeface(Ui.font(host, bold ? "semibold" : "regular"));
         t.setIncludeFontPadding(false);
@@ -619,23 +688,83 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     }
 
     private View buildLogo() {
-        Bitmap logoBmp = assetBitmap("backgrounds/tiggo9_logo.png");
-        if (logoBmp != null) {
-            ImageView logo = new ImageView(host);
-            logo.setScaleType(ImageView.ScaleType.FIT_START);
-            logo.setImageBitmap(logoBmp);
-            logo.setOnLongClickListener(v -> {
-                openPromo();
-                return true;
-            });
-            return logo;
-        }
-        TextView fallback = text("TIGGO 9", 38, true);
-        fallback.setOnLongClickListener(v -> {
-            openPromo();
+        FrameLayout header = new FrameLayout(host);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
+        // the whole slot stays long-pressable even when both the logo and the greeting are hidden
+        header.setClickable(true);
+        header.setLongClickable(true);
+        header.setOnLongClickListener(v -> {
+            openLogoSheet();
             return true;
         });
-        return fallback;
+
+        boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
+        boolean greetOn = host.prefs.getBoolean(PREF_GREET_ON, false);
+        Bitmap logoBmp = assetBitmap("backgrounds/tiggo9_logo.png");
+        View logo;
+        if (logoBmp != null) {
+            ImageView iv = new ImageView(host);
+            iv.setScaleType(ImageView.ScaleType.FIT_START);
+            iv.setImageBitmap(logoBmp);
+            logo = iv;
+        } else {
+            logo = text("TIGGO 9", 38, true);
+        }
+        logo.setAlpha(logoOn && !greetOn ? 1f : 0f);
+        header.addView(logo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        logoView = logo;
+
+        greetView = text(greetingText(), 38, true);
+        greetView.setSingleLine(true);
+        greetView.setLetterSpacing(0.05f);
+        greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        greetView.setAlpha(greetOn ? 1f : 0f);
+        header.addView(greetView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return header;
+    }
+
+    /** Time-of-day greeting shown instead of the TIGGO 9 wordmark. */
+    private static String greetingText() {
+        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        if (hour >= 5 && hour < 12) return TiggoText.t("ДОБРОЕ УТРО");
+        if (hour >= 12 && hour < 17) return TiggoText.t("ДОБРЫЙ ДЕНЬ");
+        if (hour >= 17 && hour < 23) return TiggoText.t("ДОБРЫЙ ВЕЧЕР");
+        return TiggoText.t("ДОБРОЙ НОЧИ");
+    }
+
+    /** Keeps the greeting in step with the clock; called from the ticker. */
+    private void updateGreeting() {
+        if (greetView == null) return;
+        String next = greetingText();
+        if (!next.contentEquals(greetView.getText())) greetView.setText(next);
+    }
+
+    /** Logo and greeting are mutually exclusive; the slot itself always listens for a long press. */
+    private void applyHeaderVisibility(boolean animate) {
+        boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
+        boolean greetOn = host.prefs.getBoolean(PREF_GREET_ON, false);
+        float logoA = logoOn && !greetOn ? 1f : 0f;
+        float greetA = greetOn ? 1f : 0f;
+        if (logoView != null) {
+            if (animate) {
+                logoView.animate().cancel();
+                logoView.animate().alpha(logoA).setDuration(200).start();
+            } else {
+                logoView.setAlpha(logoA);
+            }
+        }
+        if (greetView != null) {
+            updateGreeting();
+            if (animate) {
+                greetView.animate().cancel();
+                greetView.animate().alpha(greetA).setDuration(200).start();
+            } else {
+                greetView.setAlpha(greetA);
+            }
+        }
     }
 
     /** Status icon: a tap opens the Control Center (like iOS), a long press the system page. */
@@ -654,71 +783,223 @@ private Drawable heavyGlass(int radiusPx, int tint) {
 
     private void openTiggoSettings() {
         try {
+            // Refresh the blurred wallpaper snapshot first: the settings glass samples it, so
+            // opening the gear must never show flat opaque panes.
+            refreshGlass();
             host.startActivity(new Intent(host, TiggoSettingsActivity.class));
+            host.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         } catch (Throwable t) {
             openControlCenter();
         }
     }
 
-    /** Transparent capsule (VPN, Wi-Fi, Bluetooth, signal, settings) and the large clock with the date. */
+    /**
+     * Wi-Fi with a green VPN pill and the Home settings button, like the iOS 26 status capsules.
+     * Taps open the matching system page, a long press opens the Control Center.
+     */
     private View buildTopRight() {
         LinearLayout box = new LinearLayout(host);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
 
-        LinearLayout capsule = new LinearLayout(host);
-        capsule.setOrientation(LinearLayout.HORIZONTAL);
-        capsule.setGravity(Gravity.CENTER_VERTICAL);
-        capsule.setPadding(m(14), m(4), m(14), m(4));
-        capsule.setBackground(liquid(m(40)));
+        // Wi-Fi + VPN capsule
+        LinearLayout wifiCapsule = new LinearLayout(host);
+        wifiCapsule.setOrientation(LinearLayout.HORIZONTAL);
+        wifiCapsule.setGravity(Gravity.CENTER_VERTICAL);
+        wifiCapsule.setPadding(m(18), m(6), m(10), m(6));
+        wifiCapsule.setBackground(liquidAir(m(38)));
 
-        vpnView = statusButton(TiggoIcons.vpnShield(m(44), false),
-                v -> openSettings(Settings.ACTION_VPN_SETTINGS));
-        capsule.addView(vpnView, lp(m(66), m(64)));
-        wifiView = statusButton(Glyphs.get("wifi", m(44), WHITE),
-                v -> openSettings(Settings.ACTION_WIFI_SETTINGS));
-        FrameLayout wifiBox = new FrameLayout(host);
-        wifiBox.addView(wifiView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        // yellow badge with the number of devices connected to our hotspot
-        hotspotBadge = text("", 15, true);
+        // No Wi-Fi glyph: the capsule starts straight with the label. When our hotspot is on,
+        // a tiny amber badge shows how many devices are connected and disappears at zero.
+        LinearLayout wifiGroup = new LinearLayout(host);
+        wifiGroup.setOrientation(LinearLayout.HORIZONTAL);
+        wifiGroup.setGravity(Gravity.CENTER_VERTICAL);
+        wifiGroup.setPadding(m(6), m(2), m(8), m(2));
+        TextView wifiLabel = text("Wi-Fi", 24, true);
+        wifiLabel.setPadding(0, 0, 0, 0);
+        wifiGroup.addView(wifiLabel);
+
+        hotspotBadge = text("", 13, true);
         hotspotBadge.setTextColor(0xFF1C1C1E);
         hotspotBadge.setGravity(Gravity.CENTER);
         hotspotBadge.setPadding(0, 0, 0, 0);
         GradientDrawable badgeBg = new GradientDrawable();
         badgeBg.setShape(GradientDrawable.OVAL);
         badgeBg.setColor(0xFFFFD60A);
+        badgeBg.setStroke(Math.max(1, m(1)), 0x66FFFFFF);
         hotspotBadge.setBackground(badgeBg);
         hotspotBadge.setVisibility(GONE);
-        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(m(26), m(26), Gravity.TOP | Gravity.END);
-        badgeLp.topMargin = m(2);
-        badgeLp.rightMargin = m(0);
-        wifiBox.addView(hotspotBadge, badgeLp);
-        capsule.addView(wifiBox, lp(m(66), m(64)));
-        btView = statusButton(TiggoIcons.bluetooth(m(40), WHITE),
-                v -> openSettings(Settings.ACTION_BLUETOOTH_SETTINGS));
-        capsule.addView(btView, lp(m(66), m(64)));
-        barsView = statusButton(TiggoIcons.bars(m(44), 0, WHITE),
-                v -> openSettings(Settings.ACTION_WIRELESS_SETTINGS));
-        capsule.addView(barsView, lp(m(66), m(64)));
+        LinearLayout.LayoutParams badgeLp = lp(m(22), m(22));
+        badgeLp.leftMargin = m(8);
+        wifiGroup.addView(hotspotBadge, badgeLp);
 
-        View divider = new View(host);
-        divider.setBackgroundColor(0xAAFFFFFF);
-        LinearLayout.LayoutParams divLp = lp(Math.max(1, m(2)), m(36));
-        divLp.leftMargin = m(8);
-        divLp.rightMargin = m(8);
-        capsule.addView(divider, divLp);
-
-        ImageView gear = statusButton(Glyphs.get("gear", m(44), WHITE), v -> openTiggoSettings());
-        gear.setOnClickListener(v -> openTiggoSettings());
-        gear.setOnLongClickListener(v -> {
+        wifiGroup.setOnClickListener(v -> openSettings(Settings.ACTION_WIFI_SETTINGS));
+        wifiGroup.setOnLongClickListener(v -> {
             openControlCenter();
             return true;
         });
-        capsule.addView(gear, lp(m(66), m(64)));
-        box.addView(capsule);
+        pressScale(wifiGroup);
+        wifiCapsule.addView(wifiGroup, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // green VPN pill (grey while no VPN is connected)
+        vpnPill = new GradientDrawable();
+        vpnPill.setCornerRadius(m(22));
+        vpnPill.setColor(0x2EFFFFFF);
+        vpnText = text("VPN", 22, true);
+        vpnText.setPadding(m(3), 0, m(3), 0);
+        LinearLayout vpnGroup = new LinearLayout(host);
+        vpnGroup.setOrientation(LinearLayout.HORIZONTAL);
+        vpnGroup.setGravity(Gravity.CENTER_VERTICAL);
+        vpnGroup.setPadding(m(13), m(5), m(13), m(5));
+        vpnGroup.setBackground(vpnPill);
+        vpnGroup.addView(vpnText);
+        vpnGroup.setOnClickListener(v -> openSettings(Settings.ACTION_VPN_SETTINGS));
+        vpnGroup.setOnLongClickListener(v -> {
+            openControlCenter();
+            return true;
+        });
+        pressScale(vpnGroup);
+        LinearLayout.LayoutParams vpnLp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vpnLp.leftMargin = m(2);
+        wifiCapsule.addView(vpnGroup, vpnLp);
+
+        // 5G / cellular indicator: signal bars plus a label, dimmed when mobile data is off
+        barsView = iconView(TiggoIcons.bars(m(38), 0, WHITE));
+        barsView.setPadding(m(5), m(5), m(5), m(5));
+        barsView.setAlpha(0.5f);
+        cellText = text("5G", 22, true);
+        cellText.setAlpha(0.5f);
+        LinearLayout cellGroup = new LinearLayout(host);
+        cellGroup.setOrientation(LinearLayout.HORIZONTAL);
+        cellGroup.setGravity(Gravity.CENTER_VERTICAL);
+        cellGroup.setPadding(m(2), m(2), m(6), m(2));
+        cellGroup.addView(barsView, lp(m(42), m(42)));
+        cellText.setPadding(m(2), 0, m(8), 0);
+        cellGroup.addView(cellText);
+        cellGroup.setOnClickListener(v -> openSettings(Settings.ACTION_WIRELESS_SETTINGS));
+        cellGroup.setOnLongClickListener(v -> {
+            openControlCenter();
+            return true;
+        });
+        pressScale(cellGroup);
+        LinearLayout.LayoutParams cellLp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cellLp.leftMargin = m(4);
+        wifiCapsule.addView(cellGroup, cellLp);
+        box.addView(wifiCapsule, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Control Center: an always-visible round glass button, so the shade never depends on a swipe
+        FrameLayout ccCapsule = new FrameLayout(host);
+        ccCapsule.setBackground(liquidAir(m(30)));
+        ImageView ccGlyph = iconView(Glyphs.get("controls", m(42), WHITE));
+        ccCapsule.addView(ccGlyph, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ccCapsule.setOnClickListener(v -> {
+            if (ccOpen) closeControlCenter();
+            else openControlCenter();
+        });
+        pressScale(ccCapsule);
+        LinearLayout.LayoutParams ccLp = lp(m(54), m(54));
+        ccLp.leftMargin = m(10);
+        box.addView(ccCapsule, ccLp);
+
+        // Home settings: a round liquid-glass button with a gear
+        FrameLayout setCapsule = new FrameLayout(host);
+        setCapsule.setBackground(liquidAir(m(30)));
+        ImageView gear = iconView(Glyphs.get("gear", m(42), WHITE));
+        setCapsule.addView(gear, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setCapsule.setOnClickListener(v -> openTiggoSettings());
+        setCapsule.setOnLongClickListener(v -> {
+            openControlCenter();
+            return true;
+        });
+        pressScale(setCapsule);
+        LinearLayout.LayoutParams setLp = lp(m(54), m(54));
+        setLp.leftMargin = m(14);
+        box.addView(setCapsule, setLp);
 
         return box;
+    }
+
+    /** Long press on the TIGGO 9 wordmark: swap it for a time-of-day greeting. */
+    private void openLogoSheet() {
+        LinearLayout panel = beginSheet(TiggoText.t("Верхний угол"), false, 780);
+        boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
+        boolean greetOn = host.prefs.getBoolean(PREF_GREET_ON, false);
+        panel.addView(switchRow(TiggoText.t("Показывать логотип TIGGO 9"),
+                TiggoText.t("Выключите, чтобы освободить место для приветствия"), logoOn, v -> {
+                    boolean next = !host.prefs.getBoolean(PREF_LOGO_ON, true);
+                    SharedPreferences.Editor e = host.prefs.edit().putBoolean(PREF_LOGO_ON, next);
+                    if (next) e.putBoolean(PREF_GREET_ON, false);
+                    e.apply();
+                    applyHeaderVisibility(true);
+                    openLogoSheet();
+                }));
+        panel.addView(switchRow(TiggoText.t("Приветствие по времени"),
+                greetingText(), greetOn, v -> {
+                    boolean next = !host.prefs.getBoolean(PREF_GREET_ON, false);
+                    SharedPreferences.Editor e = host.prefs.edit().putBoolean(PREF_GREET_ON, next);
+                    if (next) e.putBoolean(PREF_LOGO_ON, false);
+                    e.apply();
+                    updateGreeting();
+                    applyHeaderVisibility(true);
+                    openLogoSheet();
+                }));
+        panel.addView(sheetRow(TiggoText.t("Промо-ролик"),
+                TiggoText.t("Короткое видео о лаунчере"), v -> {
+                    closeSheet();
+                    openPromo();
+                }));
+        addDoneButton(panel);
+    }
+
+    /** A sheet row with an iOS switch on the right. */
+    private View switchRow(String title, String sub, boolean on, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(host);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(m(26), m(10), m(26), m(10));
+        row.setMinimumHeight(m(84));
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
+                heavyGlass(m(24), 0x22FFFFFF), rippleMask(m(24))));
+        LinearLayout texts = new LinearLayout(host);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setGravity(Gravity.CENTER_VERTICAL);
+        texts.addView(text(title, 29, true));
+        if (sub != null) {
+            TextView s = text(sub, 19, false);
+            s.setAlpha(0.8f);
+            texts.addView(s);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(iosSwitch(on), lp(m(64), m(36)));
+        row.setOnClickListener(click);
+        pressScale(row);
+        LinearLayout.LayoutParams lp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = m(14);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    /** iOS switch: green when on, a white knob that slides to the right. */
+    private View iosSwitch(boolean on) {
+        FrameLayout sw = new FrameLayout(host);
+        GradientDrawable track = new GradientDrawable();
+        track.setCornerRadius(m(18));
+        track.setColor(on ? 0xFF34C759 : 0x5278788C);
+        sw.setBackground(track);
+        View knob = new View(host);
+        GradientDrawable kg = new GradientDrawable();
+        kg.setShape(GradientDrawable.OVAL);
+        kg.setColor(WHITE);
+        knob.setBackground(kg);
+        knob.setElevation(m(3));
+        FrameLayout.LayoutParams kl = new FrameLayout.LayoutParams(m(30), m(30),
+                Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
+        kl.leftMargin = m(3);
+        kl.rightMargin = m(3);
+        sw.addView(knob, kl);
+        return sw;
     }
 
     private float dockScale() {
@@ -993,9 +1274,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         lastWifi = wifi;
         lastCell = cell;
         lastBt = bt;
-        if (vpnView != null) vpnView.setImageBitmap(TiggoIcons.vpnShield(m(44), vpn));
-        if (wifiView != null) wifiView.setAlpha(wifi ? 1f : 0.45f);
-        if (barsView != null) barsView.setImageBitmap(TiggoIcons.bars(m(44), cell ? 4 : 0, WHITE));
+        if (vpnPill != null) vpnPill.setColor(vpn ? 0xFF34C759 : 0x2EFFFFFF);
+        if (vpnText != null) vpnText.setAlpha(vpn ? 1f : 0.82f);
+        if (barsView != null) barsView.setImageBitmap(TiggoIcons.bars(m(38), cell ? 4 : 0, WHITE));
+        if (barsView != null) barsView.setAlpha(cell ? 1f : 0.5f);
+        if (cellText != null) cellText.setAlpha(cell ? 1f : 0.5f);
         if (btView instanceof ImageView) {
             ((ImageView) btView).setImageBitmap(TiggoIcons.bluetooth(m(40), bt ? 0xFF6EC1FF : 0x88FFFFFF));
         }
@@ -1012,6 +1295,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             refreshStatus();
+            updateGreeting();
             tickCount++;
             if (tickCount % 6 == 0) updateDate();
             if (tickCount % 6 == 0) {
@@ -1044,6 +1328,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         removeCallbacks(musicTicker);
         updateDate();
         post(ticker);
+        post(this::startDockPulse);
         if (mTitle != null) postDelayed(musicTicker, 300);
     }
 
@@ -1052,6 +1337,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         homeShown = false;
         NavOverlay.setHomeVisible(false);
         if (sky != null) sky.setRunning(false);
+        stopDockPulse();
         removeCallbacks(ticker);
         removeCallbacks(musicTicker);
     }
@@ -1826,6 +2112,77 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             dockScroll.scrollTo(0, 0);
             dockScroll.post(() -> applyDockEffect(false));
         }
+        post(this::startDockPulse);
+    }
+
+    /** A slow, quiet breath behind the main dock icon: no layout work, no allocations per frame. */
+    private void startDockPulse() {
+        if (dockPulseTile == null) return;
+        if (dockPulse != null) dockPulse.cancel();
+        dockPulse = ValueAnimator.ofFloat(0f, 1f);
+        dockPulse.setDuration(2100);
+        dockPulse.setStartDelay(350);
+        dockPulse.setRepeatCount(ValueAnimator.INFINITE);
+        dockPulse.setRepeatMode(ValueAnimator.REVERSE);
+        dockPulse.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        dockPulse.addUpdateListener(a -> {
+            View v = dockPulseTile;
+            if (v == null) return;
+            float f = (float) a.getAnimatedValue();
+            v.setAlpha(0.16f + 0.30f * f);
+            float s = 0.86f + 0.22f * f;
+            v.setScaleX(s);
+            v.setScaleY(s);
+        });
+        dockPulse.start();
+    }
+
+    private void stopDockPulse() {
+        if (dockPulse != null) {
+            dockPulse.cancel();
+            dockPulse = null;
+        }
+        if (dockPulseTile != null) {
+            dockPulseTile.setAlpha(0.20f);
+            dockPulseTile.setScaleX(1f);
+            dockPulseTile.setScaleY(1f);
+        }
+    }
+
+    /**
+     * A short wave that runs along the dock when the user turns a home page: each icon rises and
+     * settles a moment after its neighbour. One animator drives the whole row, no per-frame work
+     * beyond a few property writes.
+     */
+    private void pulseDockWave() {
+        if (dockSlots == null) return;
+        final int n = dockSlots.getChildCount();
+        if (n == 0) return;
+        if (dockWave != null) dockWave.cancel();
+        final int amp = m(13);
+        dockWave = ValueAnimator.ofFloat(0f, 1f);
+        dockWave.setDuration(560);
+        dockWave.setInterpolator(new android.view.animation.LinearInterpolator());
+        dockWave.addUpdateListener(a -> {
+            float p = (float) a.getAnimatedValue();
+            for (int i = 0; i < n; i++) {
+                View slot = dockSlots.getChildAt(i);
+                if (slot == null) continue;
+                float ph = p * 3.6f - i * 0.42f;
+                float bump = (ph <= 0f || ph >= 1f) ? 0f : (float) Math.sin(ph * Math.PI);
+                slot.setTranslationY(-amp * bump);
+            }
+        });
+        dockWave.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                if (dockSlots == null) return;
+                for (int i = 0; i < dockSlots.getChildCount(); i++) {
+                    View slot = dockSlots.getChildAt(i);
+                    if (slot != null) slot.setTranslationY(0f);
+                }
+            }
+        });
+        dockWave.start();
     }
 
     /**
@@ -1896,6 +2253,20 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         final float ds = dockScale();
         final FrameLayout tile = new FrameLayout(host);
         tile.setBackground(rippleOnly(m(26 * ds)));
+        if (i == 0) {
+            // a soft breathing halo behind the main (leftmost) dock icon
+            View halo = new View(host);
+            GradientDrawable glow = new GradientDrawable();
+            glow.setShape(GradientDrawable.OVAL);
+            glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+            glow.setGradientCenter(0.5f, 0.5f);
+            glow.setGradientRadius(m(64 * ds));
+            glow.setColors(new int[]{0x70FFFFFF, 0x2AFFFFFF, 0x00FFFFFF});
+            halo.setBackground(glow);
+            halo.setAlpha(0.20f);
+            tile.addView(halo, new FrameLayout.LayoutParams(m(104 * ds), m(104 * ds), Gravity.CENTER));
+            dockPulseTile = halo;
+        }
         ImageView icon = new ImageView(host);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         Drawable d = shown != null ? iconOf(shown) : null;
@@ -2064,7 +2435,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int panelW = Math.min(Math.round(dm.widthPixels * 0.68f), m(1180));
         int panelH = Math.min(Math.round(dm.heightPixels * 0.86f), m(820));
         final FrameLayout panel = new FrameLayout(host);
-        panel.setBackground(heavyGlass(m(40), 0x4D1C1C26));  // iOS App Library: dark glass
+        panel.setBackground(heavyGlass(m(40), 0x4A13151A));  // iOS App Library: dark glass
         panel.setClickable(true);
         panel.setElevation(m(14));
         drawerPanel = panel;
@@ -2098,7 +2469,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         search.setTextSize(TypedValue.COMPLEX_UNIT_PX, 20 * k);
         search.setTypeface(Ui.font(host, "regular"));
         search.setPadding(m(20), 0, m(20), 0);
-        search.setBackground(heavyGlass(m(26), 0x40767680));
+        search.setBackground(heavyGlass(m(26), 0x3A8A8A94));
         search.setCompoundDrawablesWithIntrinsicBounds(
                 new BitmapDrawable(host.getResources(), TiggoIcons.search(m(26), 0xB3EBEBF5)), null, null, null);
         search.setCompoundDrawablePadding(m(10));
@@ -2122,7 +2493,19 @@ private Drawable heavyGlass(int radiusPx, int tint) {
 
         allAppsLayer.addView(panel, new FrameLayout.LayoutParams(panelW, panelH, Gravity.CENTER));
         allAppsLayer.setVisibility(VISIBLE);
+        allAppsLayer.animate().cancel();
+        allAppsLayer.setAlpha(0f);
+        panel.setAlpha(0f);
+        panel.setScaleX(0.97f);
+        panel.setScaleY(0.97f);
+        panel.setTranslationY(m(26));
+        allAppsLayer.animate().alpha(1f).setDuration(200).start();
+        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(250)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0.85f, 0.2f, 1f))
+                .start();
         allAppsOpen = true;
+        syncGlassFlat();
     }
 
     private void fillDrawer(LinearLayout content, List<MainActivity.AppEntry> entries, String query,
@@ -2150,6 +2533,50 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             content.addView(head, hl);
         }
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        if (pick == null && q.isEmpty()) {
+            // the launcher main menu keeps its own updates entry right at the top
+            LinearLayout uc = new LinearLayout(host);
+            uc.setOrientation(LinearLayout.HORIZONTAL);
+            uc.setGravity(Gravity.CENTER_VERTICAL);
+            uc.setPadding(m(20), m(12), m(18), m(12));
+            uc.setBackground(heavyGlass(m(26), 0x4A2F3A56));
+            FrameLayout badge = new FrameLayout(host);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(0xFF0A84FF);
+            badge.setBackground(bg);
+            ImageView ico = new ImageView(host);
+            ico.setImageBitmap(Glyphs.get("update", m(34), Color.WHITE));
+            ico.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            badge.addView(ico, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams bl = lp(m(54), m(54));
+            bl.rightMargin = m(18);
+            uc.addView(badge, bl);
+            LinearLayout txt = new LinearLayout(host);
+            txt.setOrientation(LinearLayout.VERTICAL);
+            TextView ut = text(TiggoText.t("Обновления"), 23, true);
+            ut.setTextColor(Color.WHITE);
+            ut.setShadowLayer(0, 0, 0, 0);
+            TextView us = text(TiggoText.t("Проверить новую версию лаунчера"), 16, false);
+            us.setTextColor(0xB3EBEBF5);
+            us.setShadowLayer(0, 0, 0, 0);
+            txt.addView(ut);
+            txt.addView(us);
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            uc.addView(txt, tl);
+            uc.addView(iconView(TiggoIcons.chevron(m(26), 0x99FFFFFF)), lp(m(28), m(28)));
+            uc.setOnClickListener(v -> {
+                closeAllApps();
+                AppUpdater.manualCheckAndPrompt(host, TiggoHome.this::refreshApps);
+            });
+            uc.setOnLongClickListener(v -> true);
+            LinearLayout.LayoutParams ul = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ul.bottomMargin = m(14);
+            content.addView(uc, ul);
+        }
         List<MainActivity.AppEntry> shown = new ArrayList<>();
         for (MainActivity.AppEntry e : entries) {
             String label = e.label == null ? "" : e.label.toLowerCase(Locale.ROOT);
@@ -2167,7 +2594,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                 LinearLayout tile = new LinearLayout(host);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setGravity(Gravity.CENTER_HORIZONTAL);
-                tile.setPadding(m(4), m(10), m(4), m(10));
+                tile.setPadding(m(6), m(12), m(6), m(12));
                 GradientDrawable rm = new GradientDrawable();
                 rm.setColor(Color.WHITE);
                 rm.setCornerRadius(m(20));
@@ -2176,8 +2603,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 Drawable ic = iconOf(entry);
                 if (ic != null) iv.setImageDrawable(ic);
-                tile.addView(iv, lp(m(66), m(66)));
-                TextView name = text(entry.label == null ? "" : entry.label, 15, false);
+                tile.addView(iv, lp(m(80), m(80)));
+                TextView name = text(entry.label == null ? "" : entry.label, 17, false);
                 name.setTextColor(Color.WHITE);
                 name.setShadowLayer(0, 0, 0, 0);
                 name.setGravity(Gravity.CENTER);
@@ -2219,9 +2646,16 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         closeControlCenter();
         closePromo();
         closeSheet();
-        allAppsLayer.setVisibility(GONE);
-        allAppsLayer.removeAllViews();
         allAppsOpen = false;
+        syncGlassFlat();
+        allAppsLayer.animate().cancel();
+        allAppsLayer.animate().alpha(0f).setDuration(150).withEndAction(() -> {
+            if (!allAppsOpen) {
+                allAppsLayer.setVisibility(GONE);
+                allAppsLayer.removeAllViews();
+                allAppsLayer.setAlpha(1f);
+            }
+        }).start();
     }
 
     boolean isAllAppsOpen() {
@@ -2313,6 +2747,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     void closeControlCenter() {
         if (ccLayer == null || !ccOpen) return;
         ccOpen = false;
+        syncGlassFlat();
         removeCallbacks(ccTicker);
         final View content = ccLayer.getChildCount() > 0 ? ccLayer.getChildAt(0) : null;
         if (content != null) {
@@ -2384,7 +2819,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         root.addView(ccVolume(), pos(u, 2 * u + gap, left + 5 * (u + gap), top));
 
         int rowY = top + 2 * (u + gap);
-        root.addView(ccTile(TiggoIcons.palette(m(54), WHITE), themeShortName(), v -> cycleTheme()),
+        root.addView(ccTile(Glyphs.get("scene", m(54), WHITE), styleShortName(), v -> cycleStyle()),
                 pos(u, u, left, rowY));
         root.addView(ccTile(TiggoIcons.monitor(m(54), WHITE), TiggoText.t("Обои"), v -> {
             closeControlCenter();
@@ -2420,6 +2855,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         root.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(260)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
         ccOpen = true;
+        syncGlassFlat();
         refreshControlCenter();
         removeCallbacks(ccTicker);
         postDelayed(ccTicker, 1500);
@@ -2435,9 +2871,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         }
     }
 
-    private String themeShortName() {
-        int t = TiggoTheme.chosenTheme(host);
-        return TiggoText.t(TiggoTheme.THEME_NAMES[t]).replace(" (по солнцу)", "").replace(" (by the sun)", "");
+    /** The first word of the current glass finish, short enough for a Control Center tile. */
+    private String styleShortName() {
+        String full = TiggoText.t(TiggoTheme.STYLE_NAMES[TiggoTheme.style(host)]);
+        int sp = full.indexOf(' ');
+        return sp > 0 ? full.substring(0, sp) : full;
     }
 
     private String weatherShort() {
@@ -2446,12 +2884,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         return (d.temp > 0 ? "+" : "") + d.temp + "°";
     }
 
-    /** Day -> Dawn -> Night -> Auto -> Day... (the themes of v3), applied at once. */
-    private void cycleTheme() {
-        int t = TiggoTheme.chosenTheme(host);
-        int next = t < TiggoTheme.THEME_DAY || t >= TiggoTheme.THEME_AUTO ? TiggoTheme.THEME_DAY : t + 1;
-        TiggoTheme.put(host, TiggoTheme.K_THEME, next);
-        host.toast(TiggoText.t("Тема: ") + TiggoText.t(TiggoTheme.THEME_NAMES[next]));
+    /** Cycles crystal -> liquid -> clear -> matte -> magnifying and applies it at once. */
+    private void cycleStyle() {
+        int next = (TiggoTheme.style(host) + 1) % TiggoTheme.STYLE_NAMES.length;
+        TiggoTheme.put(host, TiggoTheme.K_STYLE, next);
+        host.toast(TiggoText.t("Стиль: ") + TiggoText.t(TiggoTheme.STYLE_NAMES[next]));
         closeControlCenter();
         postDelayed(this::refreshStyleIfChanged, 220);
     }
@@ -2745,10 +3182,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             case MotionEvent.ACTION_DOWN:
                 ccDownX = e.getX();
                 ccDownY = e.getY();
-                ccTracking = !ccOpen && !allAppsOpen && !sheetOpen && !promoOpen && e.getY() < m(70);
+                // a generous top band: the old 70px edge was almost impossible to hit with a finger
+                ccTracking = !ccOpen && !allAppsOpen && !sheetOpen && !promoOpen && e.getY() < m(150);
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (ccTracking && e.getY() - ccDownY > m(90) && Math.abs(e.getX() - ccDownX) < m(160)) {
+                if (ccTracking && e.getY() - ccDownY > m(55) && Math.abs(e.getX() - ccDownX) < m(260)) {
                     ccTracking = false;
                     openControlCenter();
                     return true;
@@ -2822,6 +3260,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         addView(promoLayer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         promoOpen = true;
+        syncGlassFlat();
         promoLastPos = -1;
         promoStuck = 0;
         // nothing else should compete with the video for the UI thread while it plays
@@ -2835,6 +3274,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     private void closePromo() {
         if (!promoOpen) return;
         promoOpen = false;
+        syncGlassFlat();
         removeCallbacks(promoWatch);
         try {
             if (promoVideo != null) promoVideo.stopPlayback();
@@ -2857,9 +3297,16 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         } catch (Throwable ignored) {
             // keyboard already gone
         }
-        sheetLayer.setVisibility(GONE);
-        sheetLayer.removeAllViews();
         sheetOpen = false;
+        syncGlassFlat();
+        sheetLayer.animate().cancel();
+        sheetLayer.animate().alpha(0f).setDuration(140).withEndAction(() -> {
+            if (!sheetOpen) {
+                sheetLayer.setVisibility(GONE);
+                sheetLayer.removeAllViews();
+                sheetLayer.setAlpha(1f);
+            }
+        }).start();
     }
 
     private LinearLayout beginSheet(String title, boolean top, int mockWidth) {
@@ -2883,7 +3330,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         android.widget.ScrollView scroller = new android.widget.ScrollView(host);
         scroller.setVerticalScrollBarEnabled(false);
         scroller.setOverScrollMode(OVER_SCROLL_NEVER);
-        scroller.setBackground(heavyGlass(m(38), 0x5C1C1C26));
+        scroller.setBackground(heavyGlass(m(38), 0x5613151A));
         scroller.setClipToOutline(true);
         scroller.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2898,8 +3345,28 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         plp.bottomMargin = m(20);
         sheetLayer.addView(scroller, plp);
         sheetLayer.setVisibility(VISIBLE);
+        sheetLayer.animate().cancel();
+        sheetLayer.setAlpha(0f);
+        scroller.setAlpha(0f);
+        scroller.setTranslationY(m(22));
+        scroller.setScaleX(0.985f);
+        scroller.setScaleY(0.985f);
+        sheetLayer.animate().alpha(1f).setDuration(180).start();
+        scroller.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(230)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0.85f, 0.2f, 1f))
+                .start();
         sheetOpen = true;
+        syncGlassFlat();
         return panel;
+    }
+
+    /** Updates the main label of an already built sheet row, so a toggle does not rebuild the sheet. */
+    private void setRowTitle(View row, String title) {
+        if (row instanceof android.view.ViewGroup) {
+            View first = ((android.view.ViewGroup) row).getChildAt(0);
+            if (first instanceof TextView) ((TextView) first).setText(title);
+        }
     }
 
     private View sheetRow(String title, String sub, View.OnClickListener click) {
@@ -2909,7 +3376,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         row.setPadding(m(26), m(12), m(26), m(12));
         row.setMinimumHeight(m(84));
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
-                heavyGlass(m(24), 0x24FFFFFF), rippleMask(m(24))));
+                heavyGlass(m(24), 0x22FFFFFF), rippleMask(m(24))));
         row.addView(text(title, 29, true));
         if (sub != null) {
             TextView s = text(sub, 21, false);
@@ -2941,6 +3408,11 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                 TiggoText.t("Переносите, меняйте размер, добавляйте и удаляйте"), v -> {
                     closeSheet();
                     startBoardEdit();
+                }));
+        panel.addView(sheetRow(TiggoText.t("Обновления"),
+                TiggoText.t("Проверить новую версию лаунчера"), v -> {
+                    closeSheet();
+                    AppUpdater.manualCheckAndPrompt(host, TiggoHome.this::refreshApps);
                 }));
         panel.addView(sheetRow(TiggoText.t("Живое небо"), TiggoText.t("Первый экран: небо по времени суток и погоде"),
                 v -> openSkySheet()));
@@ -4046,16 +4518,31 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                         sky.getHeight()));
                 sky.setRunning(homeShown && off < 0.999f);
             }
+            if (dockWeather != null) dockWeather.setPageActive(off < 0.02f);
             if (clockHolder != null) clockHolder.setAlpha(sky != null ? off : 1f);
             if (island != null) island.setAlpha(sky != null ? off : 1f);
+            // Re-shoot the backdrop during the swipe, otherwise the widgets on the page that is
+            // coming in keep a frozen print of the first page for a few seconds.
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastGlassScroll > 140) {
+                lastGlassScroll = now;
+                refreshGlass();
+            }
         }
 
         @Override public void onSettled(int page) {
             host.prefs.edit().putInt(PREF_LAST_PAGE, page).apply();
+            if (lastDockPulsePage < 0) {
+                lastDockPulsePage = page;
+            } else if (page != lastDockPulsePage) {
+                lastDockPulsePage = page;
+                pulseDockWave();
+            }
             if (sky != null) sky.setRunning(homeShown && page == 0);
+            if (dockWeather != null) dockWeather.setPageActive(page == 0);
             if (clockHolder != null) clockHolder.setAlpha(sky != null && page == 0 ? 0f : 1f);
             if (island != null) island.setAlpha(sky != null && page == 0 ? 0f : 1f);
-            post(TiggoHome.this::refreshGlass);
+            postDelayed(TiggoHome.this::refreshGlass, 260);  // settle: final, sharp sampling
         }
 
         @Override public void onLongPress(int page, float x, float y) {
@@ -4076,7 +4563,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         page.setClipChildren(true);  // the sky moves slower than the page: keep it inside
         sky = new SkyView(host);
         sky.setAnimated(host.prefs.getBoolean(PREF_SKY_ANIM, true));
-        sky.setForcedTheme(TiggoTheme.chosenTheme(host));
+        applySkyTest();
         page.addView(sky, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -4139,10 +4626,35 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         return page;
     }
 
+    /**
+     * Applies the manual "Проверка неба" overrides when the test mode is on, otherwise the
+     * real theme / weather / motion from the settings.
+     */
+    private void applySkyTest() {
+        if (sky == null) return;
+        boolean test = host.prefs.getBoolean(PREF_SKY_TEST, false);
+        int testTheme = host.prefs.getInt(PREF_SKY_TEST_THEME, -1);
+        sky.setTestWeather(test ? host.prefs.getInt(PREF_SKY_TEST_WEATHER, -1) : -1);
+        sky.setForcedTheme(test && testTheme >= 0 ? testTheme : TiggoTheme.chosenTheme(host));
+        sky.setMotion(test ? host.prefs.getInt(PREF_SKY_TEST_MOTION, SkyView.MOTION_NORMAL)
+                : host.prefs.getInt(PREF_SKY_MOTION, SkyView.MOTION_NORMAL));
+        sky.setSeason(host.prefs.getInt(PREF_SKY_SEASON, SkyView.SEASON_AUTUMN));
+        syncDockWeather();
+    }
+
+    /** Keeps the snow cap / rain beads on the dock in step with the sky. */
+    private void syncDockWeather() {
+        if (dockWeather == null) return;
+        int kind = sky == null ? SkyView.CLEAR : sky.weatherKind();
+        boolean winter = sky != null && sky.seasonKind() == SkyView.SEASON_WINTER;
+        dockWeather.setKind(kind, host.prefs.getBoolean(PREF_SKY_ANIM, true), winter);
+    }
+
     private void updateSky(Weather.Data d, boolean have) {
         if (sky == null) return;
+        sky.setWeatherDetails(have ? d.wind : 8, have ? d.temp : 15);
         sky.setWeatherCode(have ? d.code : 0, have);
-        sky.setForcedTheme(TiggoTheme.chosenTheme(host));
+        applySkyTest();
         if (skyInfo != null) {
             if (have) {
                 String place = d.place == null || d.place.isEmpty() ? TiggoText.t("Моё местоположение") : d.place;
@@ -4190,20 +4702,49 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         return (mm / 60) + TiggoText.t(" ч ") + (mm % 60) + TiggoText.t(" мин");
     }
 
-    /** iOS page dots above the dock. */
+    /** iOS page dots above the dock, sitting in a softly breathing capsule. */
     private final class PageDots extends View {
         private final int count;
         private float position;
+        private float pulse;
+        private ValueAnimator anim;
         private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint bg = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF box = new android.graphics.RectF();
 
         PageDots(Context c, int count) {
             super(c);
             this.count = count;
+            bg.setStyle(android.graphics.Paint.Style.FILL);
         }
 
         void setPosition(float pos) {
             position = pos;
             invalidate();
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (count < 2) return;
+            if (anim != null) anim.cancel();
+            anim = ValueAnimator.ofFloat(0f, 1f);
+            anim.setDuration(2300);
+            anim.setRepeatCount(ValueAnimator.INFINITE);
+            anim.setRepeatMode(ValueAnimator.REVERSE);
+            anim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            anim.addUpdateListener(a -> {
+                pulse = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            anim.start();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            super.onDetachedFromWindow();
         }
 
         @Override protected void onDraw(android.graphics.Canvas c) {
@@ -4212,6 +4753,21 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             float gap = m(26);
             float cx = getWidth() / 2f - gap * (count - 1) / 2f;
             float cy = getHeight() / 2f;
+            // a faint capsule that breathes behind the dots
+            float capHalfW = gap * (count - 1) / 2f + r + m(13);
+            float capHalfH = r + m(7);
+            box.set(getWidth() / 2f - capHalfW, cy - capHalfH,
+                    getWidth() / 2f + capHalfW, cy + capHalfH);
+            float rad = capHalfH;
+            bg.setColor(0xFFFFFFFF);
+            bg.setAlpha(Math.round(20 + 26 * pulse));
+            c.drawRoundRect(box, rad, rad, bg);
+            bg.setStyle(android.graphics.Paint.Style.STROKE);
+            bg.setStrokeWidth(Math.max(1f, m(1)));
+            bg.setAlpha(Math.round(20 + 30 * pulse));
+            c.drawRoundRect(box, rad, rad, bg);
+            bg.setStyle(android.graphics.Paint.Style.FILL);
+
             p.setShadowLayer(m(3), 0, m(1), 0x55000000);
             for (int i = 0; i < count; i++) {
                 float a = Math.max(0f, 1f - Math.abs(position - i));
@@ -4989,7 +5545,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                     pager = null;
                     buildUi(uiW, uiH);
                 }));
-        panel.addView(sheetRow(TiggoText.t("Анимация: ") + (anim ? TiggoText.t("вкл") : TiggoText.t("выкл")),
+        final View[] animRow = new View[1];
+        animRow[0] = sheetRow(TiggoText.t("Анимация: ") + (anim ? TiggoText.t("вкл") : TiggoText.t("выкл")),
                 TiggoText.t("Облака, дождь, снег, звёзды"), v -> {
                     boolean a = !host.prefs.getBoolean(PREF_SKY_ANIM, true);
                     host.prefs.edit().putBoolean(PREF_SKY_ANIM, a).apply();
@@ -4998,16 +5555,164 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                         sky.setAnimated(a);
                         sky.setRunning(homeShown && pager != null && pager.current() == 0);
                     }
-                    openSkySheet();
-                }));
-        panel.addView(sheetRow(TiggoText.t("При запуске открывать: ") + starts[Math.max(0, Math.min(2, start))], null, v -> {
-            host.prefs.edit().putInt(PREF_START_PAGE, (host.prefs.getInt(PREF_START_PAGE, 0) + 1) % 3).apply();
+                    syncDockWeather();
+                    setRowTitle(animRow[0], TiggoText.t("Анимация: ") + (a ? TiggoText.t("вкл") : TiggoText.t("выкл")));
+                });
+        panel.addView(animRow[0]);
+        final String[] motionNames = {TiggoText.t("Спокойно"), TiggoText.t("Обычно"), TiggoText.t("Живо")};
+        int motionLevel = Math.max(0, Math.min(2, host.prefs.getInt(PREF_SKY_MOTION, SkyView.MOTION_NORMAL)));
+        final View[] motionRow = new View[1];
+        motionRow[0] = sheetRow(TiggoText.t("Движение: ") + motionNames[motionLevel],
+                TiggoText.t("Скорость облаков и жизни в сцене"), v -> {
+                    int next = (host.prefs.getInt(PREF_SKY_MOTION, SkyView.MOTION_NORMAL) + 1) % 3;
+                    host.prefs.edit().putInt(PREF_SKY_MOTION, next).apply();
+                    applySkyTest();
+                    setRowTitle(motionRow[0], TiggoText.t("Движение: ") + motionNames[next]);
+                });
+        panel.addView(motionRow[0]);
+        final String[] seasons = {TiggoText.t("Авто (по календарю)"), TiggoText.t("Зима"),
+                TiggoText.t("Весна"), TiggoText.t("Лето"), TiggoText.t("Осень")};
+        final int[] seasonVals = {SkyView.SEASON_AUTO, SkyView.SEASON_WINTER, SkyView.SEASON_SPRING,
+                SkyView.SEASON_SUMMER, SkyView.SEASON_AUTUMN};
+        int seasonPref = host.prefs.getInt(PREF_SKY_SEASON, SkyView.SEASON_AUTUMN);
+        int si = 0;
+        for (int i = 0; i < seasonVals.length; i++) {
+            if (seasonVals[i] == seasonPref) si = i;
+        }
+        final View[] seasonRow = new View[1];
+        final int[] seasonIndex = {si};
+        seasonRow[0] = sheetRow(TiggoText.t("Сезон: ") + seasons[si],
+                TiggoText.t("Осенью золотые листья, весной цветы и плоды, летом зелень"), v -> {
+                    seasonIndex[0] = (seasonIndex[0] + 1) % seasonVals.length;
+                    host.prefs.edit().putInt(PREF_SKY_SEASON, seasonVals[seasonIndex[0]]).apply();
+                    applySkyTest();
+                    setRowTitle(seasonRow[0], TiggoText.t("Сезон: ") + seasons[seasonIndex[0]]);
+                });
+        panel.addView(seasonRow[0]);
+        final View[] startRow = new View[1];
+        startRow[0] = sheetRow(TiggoText.t("При запуске открывать: ") + starts[Math.max(0, Math.min(2, start))], null, v -> {
+            int next = (host.prefs.getInt(PREF_START_PAGE, 0) + 1) % 3;
+            host.prefs.edit().putInt(PREF_START_PAGE, next).apply();
             lastSig = TiggoTheme.signature(host);
-            openSkySheet();
-        }));
+            setRowTitle(startRow[0], TiggoText.t("При запуске открывать: ") + starts[next]);
+        });
+        panel.addView(startRow[0]);
+        panel.addView(sheetRow(TiggoText.t("Проверить небо"),
+                TiggoText.t("Время суток, погода, движение, метеор и молния"), v -> openSkyTestSheet()));
         panel.addView(sheetRow(TiggoText.t("Настроить главный экран"), TiggoText.t("Обои, погода, док, иконки"),
                 v -> openSettingsSheet()));
         addDoneButton(panel);
+    }
+
+    /** A manual test bench for the live sky: every time of day, weather and motion level. */
+    private void openSkyTestSheet() {
+        LinearLayout panel = beginSheet(TiggoText.t("Проверка неба"), false, 820);
+        // Every row updates the sheet in place: switching a section must not re-open the panel.
+        final View[] rows = new View[5];
+
+        rows[0] = sheetRow("", TiggoText.t("Ручные время суток, погода и движение"), v -> {
+            host.prefs.edit().putBoolean(PREF_SKY_TEST,
+                    !host.prefs.getBoolean(PREF_SKY_TEST, false)).apply();
+            applySkyTest();
+            updateSkyTestLabels(rows);
+        });
+        panel.addView(rows[0]);
+
+        final int[] themeVals = {-1, TiggoTheme.THEME_DAY, TiggoTheme.THEME_DAWN, TiggoTheme.THEME_NIGHT};
+        rows[1] = sheetRow("", TiggoText.t("Свет, закат, луна и звёзды"), v -> {
+            int cur = host.prefs.getInt(PREF_SKY_TEST_THEME, -1);
+            int idx = 0;
+            for (int i = 0; i < themeVals.length; i++) {
+                if (themeVals[i] == cur) idx = i;
+            }
+            int next = themeVals[(idx + 1) % themeVals.length];
+            host.prefs.edit().putBoolean(PREF_SKY_TEST, true)
+                    .putInt(PREF_SKY_TEST_THEME, next).apply();
+            applySkyTest();
+            updateSkyTestLabels(rows);
+        });
+        panel.addView(rows[1]);
+
+        rows[2] = sheetRow("", TiggoText.t("Облака, туман, дождь, снег, град, гроза, ветер и радуга"), v -> {
+            int cur = host.prefs.getInt(PREF_SKY_TEST_WEATHER, -1);
+            int next = cur >= SkyView.WIND ? -1 : cur + 1;
+            host.prefs.edit().putBoolean(PREF_SKY_TEST, true)
+                    .putInt(PREF_SKY_TEST_WEATHER, next).apply();
+            applySkyTest();
+            updateSkyTestLabels(rows);
+        });
+        panel.addView(rows[2]);
+
+        rows[3] = sheetRow("", TiggoText.t("Скорость облаков, осадков и жизни в сцене"), v -> {
+            int next = (host.prefs.getInt(PREF_SKY_TEST_MOTION, SkyView.MOTION_NORMAL) + 1) % 3;
+            host.prefs.edit().putBoolean(PREF_SKY_TEST, true)
+                    .putInt(PREF_SKY_TEST_MOTION, next).apply();
+            applySkyTest();
+            updateSkyTestLabels(rows);
+        });
+        panel.addView(rows[3]);
+
+        rows[4] = sheetRow("", TiggoText.t("Если выключена, метеор и молния не двигаются"), v -> {
+            boolean a = !host.prefs.getBoolean(PREF_SKY_ANIM, true);
+            host.prefs.edit().putBoolean(PREF_SKY_ANIM, a).apply();
+            if (sky != null) {
+                sky.setAnimated(a);
+                sky.setRunning(a && homeShown && pager != null && pager.current() == 0);
+            }
+            syncDockWeather();
+            updateSkyTestLabels(rows);
+        });
+        panel.addView(rows[4]);
+
+        panel.addView(sheetRow(TiggoText.t("Падающая звезда"), TiggoText.t("Запустить метеор сейчас"), v -> {
+            if (sky != null) sky.meteorNow();
+            host.toast(TiggoText.t("Метеор запущен"));
+        }));
+        panel.addView(sheetRow(TiggoText.t("Молния"), TiggoText.t("Вспышка и ветвистая молния сейчас"), v -> {
+            if (sky != null) sky.lightningNow();
+            host.toast(TiggoText.t("Молния запущена"));
+        }));
+        panel.addView(sheetRow(TiggoText.t("Сбросить проверку"),
+                TiggoText.t("Вернуть реальные время, погоду и движение"), v -> {
+                    host.prefs.edit().putBoolean(PREF_SKY_TEST, false)
+                            .putInt(PREF_SKY_TEST_THEME, -1)
+                            .putInt(PREF_SKY_TEST_WEATHER, -1)
+                            .putInt(PREF_SKY_TEST_MOTION, SkyView.MOTION_NORMAL).apply();
+                    applySkyTest();
+                    updateSkyTestLabels(rows);
+                }));
+        updateSkyTestLabels(rows);
+        addDoneButton(panel);
+    }
+
+    /** Refreshes the five live test-row titles without touching the sheet itself. */
+    private void updateSkyTestLabels(View[] rows) {
+        if (rows == null || rows.length < 5) return;
+        boolean test = host.prefs.getBoolean(PREF_SKY_TEST, false);
+        setRowTitle(rows[0], TiggoText.t("Режим проверки: ") + (test ? TiggoText.t("вкл") : TiggoText.t("выкл")));
+
+        String[] themes = {TiggoText.t("Авто (как в жизни)"), TiggoText.t("День"),
+                TiggoText.t("Рассвет"), TiggoText.t("Ночь")};
+        int[] themeVals = {-1, TiggoTheme.THEME_DAY, TiggoTheme.THEME_DAWN, TiggoTheme.THEME_NIGHT};
+        int theme = host.prefs.getInt(PREF_SKY_TEST_THEME, -1);
+        int ti = 0;
+        for (int i = 0; i < themeVals.length; i++) if (themeVals[i] == theme) ti = i;
+        setRowTitle(rows[1], TiggoText.t("Время суток: ") + themes[ti]);
+
+        String[] weathers = {TiggoText.t("Авто (по прогнозу)"), TiggoText.t("Ясно"),
+                TiggoText.t("Облачно"), TiggoText.t("Пасмурно"), TiggoText.t("Туман"),
+                TiggoText.t("Дождь"), TiggoText.t("Снег"), TiggoText.t("Гроза"),
+                TiggoText.t("Град"), TiggoText.t("Ветер")};
+        int weather = host.prefs.getInt(PREF_SKY_TEST_WEATHER, -1);
+        int wi = Math.max(0, Math.min(weathers.length - 1, weather + 1));
+        setRowTitle(rows[2], TiggoText.t("Погода: ") + weathers[wi]);
+
+        String[] motions = {TiggoText.t("Спокойно"), TiggoText.t("Обычно"), TiggoText.t("Живо")};
+        int motion = Math.max(0, Math.min(2, host.prefs.getInt(PREF_SKY_TEST_MOTION, SkyView.MOTION_NORMAL)));
+        setRowTitle(rows[3], TiggoText.t("Движение: ") + motions[motion]);
+
+        boolean anim = host.prefs.getBoolean(PREF_SKY_ANIM, true);
+        setRowTitle(rows[4], TiggoText.t("Анимация: ") + (anim ? TiggoText.t("вкл") : TiggoText.t("выкл")));
     }
 
     @Override protected void onDetachedFromWindow() {

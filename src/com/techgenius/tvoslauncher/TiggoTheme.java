@@ -9,6 +9,12 @@ final class TiggoTheme {
     static final String K_THEME = "tiggo9_theme";
     static final String K_ACCENT = "tiggo9_accent";
     static final String K_MENU = "tiggo9_menu_grad";
+    /** Glass finish chosen in Settings → Personalization → Interface style. */
+    static final String K_STYLE = "tiggo9_glass_style";
+    /** Strength of the glass lens (refraction) in percent, 0..200. */
+    static final String K_LENS = "tiggo9_glass_lens";
+    /** Live multiplier for the glass lens; read by every glass drawable. */
+    static volatile float lensScale = 1f;
     static final String K_CLOCK = "tiggo9_clock_style";
     static final String K_CLOCK_SIZE = "tiggo9_clock_size";
     static final String K_WEATHER = "tiggo9_weather_style";
@@ -27,6 +33,16 @@ final class TiggoTheme {
     static final int[] CLOCK_SIZES = {50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 170, 200};
     static final String[] WEATHER_NAMES = {"Два блока", "Компактная", "Минимальная"};
     static final String[] MENU_NAMES = {"Синий", "Фиолетовый", "Графитовый", "Зелёный"};
+    /** iOS 26 / One UI 8 glass finishes, in the order shown in the settings. */
+    static final int STYLE_CRYSTAL = 0, STYLE_LIQUID = 1, STYLE_CLEAR = 2, STYLE_MATTE = 3, STYLE_MAGNIFY = 4;
+    static final String[] STYLE_NAMES = {
+            "Кристальное стекло", "Жидкое стекло", "Прозрачность", "Матовая", "Увеличительное стекло"};
+    static final String[] STYLE_HINTS = {
+            "Чистое стекло с ярким преломляющим ободком",
+            "Переливы и блики, как в iOS 26",
+            "Максимальная видимость обоев под панелями",
+            "Мягкая морозная поверхность без бликов",
+            "Линза: фон под панелью слегка увеличен"};
     static final int[] ACCENTS = {0xFF1C6BFF, 0xFF9B4DFF, 0xFFFF4D9D, 0xFFFF9F1A, 0xFF4CD35A};
     static final int[][] MENU_GRADS = {
             {0xFF0B1B4D, 0xFF1D3F9E}, {0xFF2A0F55, 0xFF6A2BC9},
@@ -66,6 +82,22 @@ final class TiggoTheme {
 
     static void put(Context c, String key, int value) {
         prefs(c).edit().putInt(key, value).apply();
+    }
+
+    /** Lens strength in percent (0..200, default 100). */
+    static int lens(Context c) {
+        return get(c, K_LENS, 100, 200);
+    }
+
+    /** Loads the saved lens strength into the static multiplier used while drawing glass. */
+    static void loadLens(Context c) {
+        lensScale = lens(c) / 100f;
+    }
+
+    static void setLens(Context c, int percent) {
+        int p = Math.max(0, Math.min(200, percent));
+        put(c, K_LENS, p);
+        lensScale = p / 100f;
     }
 
     /** The theme chosen in the settings (may be {@link #THEME_AUTO}). */
@@ -161,6 +193,22 @@ final class TiggoTheme {
         return MENU_GRADS[get(c, K_MENU, 0, MENU_GRADS.length - 1)];
     }
 
+    /** Glass finish selected in the settings: crystal, liquid, clear, matte or magnifying. */
+    static int style(Context c) {
+        return get(c, K_STYLE, STYLE_CRYSTAL, STYLE_NAMES.length - 1);
+    }
+
+    /** Resolves the finish for a drawable by walking its callback up to the host view. */
+    static int styleOf(android.graphics.drawable.Drawable d) {
+        android.graphics.drawable.Drawable.Callback cb = d == null ? null : d.getCallback();
+        for (int i = 0; i < 4 && cb instanceof android.graphics.drawable.Drawable; i++) {
+            cb = ((android.graphics.drawable.Drawable) cb).getCallback();
+        }
+        android.content.Context c = cb instanceof android.view.View
+                ? ((android.view.View) cb).getContext() : null;
+        return c == null ? STYLE_CRYSTAL : style(c);
+    }
+
     static int withAlpha(int color, int alpha) {
         return (alpha << 24) | (color & 0x00FFFFFF);
     }
@@ -176,13 +224,27 @@ final class TiggoTheme {
     static int tileFill(Context c) {
         int base = TILE_FILLS[theme(c)];
         int alpha = Color.alpha(base);
-        return withAlpha(mix(base & 0x00FFFFFF | 0xFF000000, accent(c), 0.12f), alpha);
+        int body = mix(base & 0x00FFFFFF | 0xFF000000, accent(c), 0.12f);
+        switch (style(c)) {
+            case STYLE_CLEAR: return withAlpha(mix(body, 0xFFFFFFFF, 0.10f), Math.max(0x20, alpha * 2 / 3));
+            case STYLE_MATTE: return withAlpha(mix(body, 0xFFE7EBF3, 0.34f), Math.min(0xCC, alpha + 0x38));
+            case STYLE_MAGNIFY: return withAlpha(body, Math.min(0xBB, alpha + 0x14));
+            case STYLE_CRYSTAL: return withAlpha(mix(body, 0xFFFFFFFF, 0.14f), alpha);
+            default: return withAlpha(body, alpha);
+        }
     }
 
-    /** Glass fill of the status capsule, dock and settings panels (menu gradient). */
+    /** Glass fill of the status capsule, dock and settings panels. */
     static int barFill(Context c) {
         int[] g = menuGrad(c);
-        return withAlpha(mix(g[0], g[1], 0.5f), 0x66);
+        int body = mix(g[0], g[1], 0.5f);
+        switch (style(c)) {
+            case STYLE_CLEAR: return withAlpha(mix(body, 0xFFFFFFFF, 0.22f), 0x33);
+            case STYLE_MATTE: return withAlpha(mix(body, 0xFFE8ECF4, 0.46f), 0x8A);
+            case STYLE_MAGNIFY: return withAlpha(body, 0x70);
+            case STYLE_CRYSTAL: return withAlpha(mix(body, 0xFFFFFFFF, 0.16f), 0x58);
+            default: return withAlpha(body, 0x66);
+        }
     }
 
     static int[] tint(Context c) {
@@ -197,6 +259,7 @@ final class TiggoTheme {
     static String signature(Context c) {
         SharedPreferences p = prefs(c);
         return theme(c) + "|" + get(c, K_ACCENT, 0, 4) + "|" + get(c, K_MENU, 0, 3) + "|"
+                + get(c, K_STYLE, 0, STYLE_NAMES.length - 1) + "|"
                 + get(c, K_CLOCK, 1, 6) + "|" + clockSize(c) + "|" + get(c, K_WEATHER, 0, 2) + "|"
                 + p.getBoolean(K_WIDGET_OFF + "weather", false) + p.getBoolean(K_WIDGET_OFF + "nav", false)
                 + p.getBoolean(K_WIDGET_OFF + "music", false) + "|"

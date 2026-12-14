@@ -77,6 +77,7 @@ public class TiggoSettingsActivity extends Activity {
     private float k = 1f;
     private int rowH;
     private int padTop;
+    private String themeSig;
 
     private final class Root extends FrameLayout {
         Root(Context c) {
@@ -102,6 +103,7 @@ public class TiggoSettingsActivity extends Activity {
         TiggoText.init(this);
         Ui.font(this, "regular");
         prefs = TiggoTheme.prefs(this);
+        TiggoTheme.loadLens(this);
         rootView = new Root(this);
         rootView.setBackgroundColor(0xFF0A1022);
         setContentView(rootView);
@@ -135,10 +137,11 @@ public class TiggoSettingsActivity extends Activity {
         return new LinearLayout.LayoutParams(w, h);
     }
 
-    /** iOS grouped-list glass: the blurred home wallpaper behind, a dark tint and a thin light rim. */
+    /** iOS grouped-list glass: blurred wallpaper, a colour tint, a refracting rim and a light streak. */
     private android.graphics.drawable.Drawable glass(int radiusPx, int fill) {
-        int a = Math.min(0x8C, Math.max(0x40, Color.alpha(fill)));
-        return new TiggoGlass(radiusPx, (a << 24) | 0x2C2C2E, Math.max(1f, k * 1.6f), true).rim(0.7f);
+        int a = Math.min(0x78, Math.max(0x30, Color.alpha(fill)));
+        return new LiquidGlass(radiusPx, (a << 24) | (fill & 0x00FFFFFF),
+                Math.max(1f, k * 1.6f), false);
     }
 
     /** iOS system colours for the rounded-square setting icons. */
@@ -207,11 +210,9 @@ public class TiggoSettingsActivity extends Activity {
     }
 
     private RippleDrawable pressable(int radiusPx, int fill) {
-        if (fill == 0x33FFFFFF || fill == 0x44FFFFFF) {
-            return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
-                    new TiggoGlass(radiusPx, 0x33FFFFFF, Math.max(1f, k * 1.6f), true).rim(0.7f), mask(radiusPx));
-        }
-        return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), glass(radiusPx, fill), mask(radiusPx));
+        int tint = (fill == 0x33FFFFFF || fill == 0x44FFFFFF) ? 0x2EFFFFFF : fill;
+        return new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
+                new LiquidGlass(radiusPx, tint, Math.max(1f, k * 1.6f), false), mask(radiusPx));
     }
 
     private RippleDrawable rippleOnly(int radiusPx) {
@@ -219,14 +220,16 @@ public class TiggoSettingsActivity extends Activity {
     }
 
     private int cardFill() {
-        return TiggoTheme.withAlpha(TiggoTheme.mix(TiggoTheme.menuGrad(this)[0], 0xFFFFFFFF, 0.16f), 0x66);
+        // the card tint follows the chosen glass finish, so the list matches the home panels
+        return TiggoTheme.barFill(this);
     }
 
     private TextView text(String value, float size, boolean bold) {
         TextView t = new TextView(this);
         t.setText(value);
         t.setTextColor(Color.WHITE);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * k);
+        // the settings type is a touch larger overall, as asked
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * k * 1.14f);
         t.setTypeface(Ui.font(this, bold ? "semibold" : "regular"));
         t.setIncludeFontPadding(false);
         t.setGravity(Gravity.CENTER_VERTICAL);
@@ -262,8 +265,8 @@ public class TiggoSettingsActivity extends Activity {
         rootView.removeAllViews();
         sideLabels.clear();
         k = Math.max(0.2f, Math.min(W / 1672f, H / 941f));
-        rowH = m(78);
-        padTop = m(18);
+        rowH = m(92);
+        padTop = m(16);
         int[] grad = TiggoTheme.menuGrad(this);
 
         ImageView bg = new ImageView(this);
@@ -271,11 +274,16 @@ public class TiggoSettingsActivity extends Activity {
         bg.setBackgroundColor(0xFF0A1022);
         rootView.addView(bg, match());
         View shade = new View(this);
-        if (TiggoGlass.heavy != null) {
-            // the blurred home wallpaper, darkened: iPadOS Settings over the Lock Screen colours
+        if (TiggoGlass.backdrop != null) {
+            // the bright, saturated wallpaper: the glass panes must sample real colour, not a
+            // near-black copy, or the whole menu reads as flat grey
+            bg.setImageBitmap(TiggoGlass.backdrop);
+            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x2203060B, 0x3303060B, 0x8A03060B}));
+        } else if (TiggoGlass.heavy != null) {
             bg.setImageBitmap(TiggoGlass.heavy);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x66000000, 0x99000000}));
+                    new int[]{0x44000000, 0x66000000, 0xA0000000}));
         } else {
             loadBackdrop(bg);
             shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -286,11 +294,39 @@ public class TiggoSettingsActivity extends Activity {
         buildHeader();
         buildSidebar();
         contentHost = new FrameLayout(this);
-        int cw = Math.max(m(600), W - m(400) - m(58));
-        int ch = Math.max(m(400), H - m(108) - m(36));
-        rootView.addView(contentHost, pos(cw, ch, m(400), m(108)));
+        int cw = Math.max(m(600), W - m(438) - m(46));
+        int ch = Math.max(m(400), H - m(106) - m(32));
+        rootView.addView(contentHost, pos(cw, ch, m(438), m(106)));
         if (currentPage != null) currentPage.run();
         else showSection(section);
+        themeSig = TiggoTheme.signature(this);
+    }
+
+    /** Rebuilds the whole screen when the launcher theme/accent/menu has changed. */
+    private boolean refreshStyleIfNeeded() {
+        String sig = TiggoTheme.signature(this);
+        if (themeSig == null) {
+            themeSig = sig;
+            return false;
+        }
+        if (sig.equals(themeSig)) return false;
+        themeSig = sig;
+        if (W > 0 && H > 0) {
+            build();
+            return true;
+        }
+        return false;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        TiggoGlass.softLens = true;  // refraction stays, but sourced from the soft blur (no print)
+        refreshStyleIfNeeded();
+    }
+
+    @Override protected void onPause() {
+        TiggoGlass.softLens = false;  // the home behind gets its sharp live glass back
+        super.onPause();
     }
 
     private void loadBackdrop(final ImageView target) {
@@ -327,22 +363,15 @@ public class TiggoSettingsActivity extends Activity {
     }
 
     private void buildHeader() {
-        Bitmap logoBmp = assetBitmap("backgrounds/tiggo9_logo.png");
-        if (logoBmp != null) {
-            ImageView logo = new ImageView(this);
-            logo.setScaleType(ImageView.ScaleType.FIT_START);
-            logo.setImageBitmap(logoBmp);
-            rootView.addView(logo, pos(m(210), m(38), m(54), m(36)));
-        }
         FrameLayout back = new FrameLayout(this);
-        back.setBackground(pressable(m(22), 0x33FFFFFF));
-        back.addView(icon(TiggoIcons.back(m(40), Color.WHITE)), match());
+        back.setBackground(pressable(m(24), 0x33FFFFFF));
+        back.addView(icon(TiggoIcons.back(m(42), Color.WHITE)), match());
         back.setOnClickListener(v -> goBack());
-        rootView.addView(back, pos(m(84), m(66), m(392), m(24)));
+        rootView.addView(back, pos(m(88), m(70), m(54), m(22)));
 
-        titleView = text("", 50, true);
+        titleView = text("", 52, true);
         titleView.setTypeface(Ui.font(this, "display"));
-        rootView.addView(titleView, pos(ViewGroup.LayoutParams.WRAP_CONTENT, m(66), m(504), m(24)));
+        rootView.addView(titleView, pos(ViewGroup.LayoutParams.WRAP_CONTENT, m(70), m(166), m(20)));
 
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.HORIZONTAL);
@@ -363,6 +392,14 @@ public class TiggoSettingsActivity extends Activity {
         right.addView(div, dl);
         right.addView(icon(Glyphs.get("wifi", m(38), Color.WHITE)), lp(m(46), m(46)));
         right.addView(icon(TiggoIcons.bluetooth(m(36), Color.WHITE)), lp(m(44), m(46)));
+        TextView done = text(TiggoText.t("Готово"), 24, true);
+        done.setGravity(Gravity.CENTER);
+        done.setPadding(m(22), 0, m(22), 0);
+        done.setBackground(pressable(m(22), 0x2EFFFFFF));
+        done.setOnClickListener(v -> finish());
+        LinearLayout.LayoutParams dl2 = lp(ViewGroup.LayoutParams.WRAP_CONTENT, m(48));
+        dl2.leftMargin = m(18);
+        right.addView(done, dl2);
         rootView.addView(right, posEnd(ViewGroup.LayoutParams.WRAP_CONTENT, m(64), m(58), m(24)));
     }
 
@@ -382,43 +419,49 @@ public class TiggoSettingsActivity extends Activity {
     }
 
     private void buildSidebar() {
+        final int sideW = m(408);
+        final int capsuleW = sideW - m(28);
+        final int capsuleH = m(76);
         FrameLayout side = new FrameLayout(this);
-        side.setBackground(glass(m(46), TiggoTheme.barFill(this)));
+        side.setBackground(glass(m(48), TiggoTheme.barFill(this)));
+        side.setClipChildren(false);
 
+        // Liquid-glass lens: the selected row is magnified a touch and the rim catches the light,
+        // so moving the capsule feels like a smooth magnifying glass gliding over the list.
         highlight = new View(this);
-        GradientDrawable hl = new GradientDrawable();
-        hl.setColor(IOS_BLUE);  // iPadOS: the selected section is a solid system-blue pill
-        hl.setCornerRadius(m(22));
-        highlight.setBackground(hl);
-        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(m(346), m(66));
-        hlp.leftMargin = m(13);
+        LiquidGlass lens = new LiquidGlass(m(27), TiggoTheme.withAlpha(accent(), 0x6E),
+                Math.max(1f, k * 1.6f), false);
+        highlight.setBackground(lens);
+        // no elevation: the row labels must stay above the travelling lens
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(capsuleW, capsuleH);
+        hlp.leftMargin = m(14);
         side.addView(highlight, hlp);
-        highlight.setTranslationY(padTop + section * rowH + (rowH - m(66)) / 2f);
+        highlight.setTranslationY(padTop + section * rowH + (rowH - capsuleH) / 2f);
 
         for (int i = 0; i < SECTIONS.length; i++) {
             final int idx = i;
             FrameLayout row = new FrameLayout(this);
-            row.setBackground(rippleOnly(m(33)));
-            FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(m(50), m(50), Gravity.START | Gravity.CENTER_VERTICAL);
-            il.leftMargin = m(22);
-            row.addView(iosIcon(sectionIcon(i, m(46)), SECTION_COLORS[i], m(50)), il);
-            TextView label = text(TiggoText.t(SECTIONS[i]), 27, i == section);
+            row.setBackground(rippleOnly(m(35)));
+            FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(m(54), m(54), Gravity.START | Gravity.CENTER_VERTICAL);
+            il.leftMargin = m(24);
+            row.addView(iosIcon(sectionIcon(i, m(48)), SECTION_COLORS[i], m(54)), il);
+            TextView label = text(TiggoText.t(SECTIONS[i]), 28, i == section);
             label.setMaxLines(2);
             FrameLayout.LayoutParams ll = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.START | Gravity.CENTER_VERTICAL);
-            ll.leftMargin = m(104);
+            ll.leftMargin = m(112);
             ll.rightMargin = m(14);
             row.addView(label, ll);
             sideLabels.add(label);
             row.setOnClickListener(v -> select(idx));
             FrameLayout.LayoutParams rl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH);
             rl.topMargin = padTop + i * rowH;
-            rl.leftMargin = m(13);
-            rl.rightMargin = m(13);
+            rl.leftMargin = m(14);
+            rl.rightMargin = m(14);
             side.addView(row, rl);
         }
-        rootView.addView(side, pos(m(372), padTop * 2 + SECTIONS.length * rowH, m(22), m(108)));
+        rootView.addView(side, pos(sideW, padTop * 2 + SECTIONS.length * rowH, m(20), m(102)));
     }
 
     private void select(int idx) {
@@ -432,8 +475,11 @@ public class TiggoSettingsActivity extends Activity {
         for (int i = 0; i < sideLabels.size(); i++) {
             sideLabels.get(i).setTypeface(Ui.font(this, i == idx ? "semibold" : "regular"));
         }
-        highlight.animate().translationY(padTop + idx * rowH + (rowH - m(66)) / 2f)
-                .setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
+        highlight.animate().cancel();
+        highlight.animate().translationY(padTop + idx * rowH + (rowH - m(76)) / 2f)
+                .setDuration(330)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 0.9f, 0.24f, 1f))
+                .start();
         showSection(idx);
     }
 
@@ -451,6 +497,11 @@ public class TiggoSettingsActivity extends Activity {
         goBack();
     }
 
+    @Override public void finish() {
+        super.finish();
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
     private void openSub(Runnable sub) {
         backStack.add(currentPage);
         currentPage = sub;
@@ -458,11 +509,27 @@ public class TiggoSettingsActivity extends Activity {
     }
 
     private void rerun() {
+        refreshInPlace();
+    }
+
+    /**
+     * Applies a look/theme/accent change without tearing the whole screen down: the travelling
+     * capsule is recoloured in place and only the content pane is rebuilt, so the panel never
+     * blinks shut and the sidebar capsule simply stays where it is.
+     */
+    private void refreshInPlace() {
+        themeSig = TiggoTheme.signature(this);
+        if (highlight != null) {
+            LiquidGlass lens = new LiquidGlass(m(27), TiggoTheme.withAlpha(accent(), 0x6E),
+                    Math.max(1f, k * 1.6f), false);
+            highlight.setBackground(lens);
+        }
         if (currentPage != null) currentPage.run();
     }
 
     private void showPage(String title, View content) {
         titleView.setText(title);
+        contentHost.animate().cancel();
         contentHost.removeAllViews();
         ScrollView sv = new ScrollView(this);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -470,6 +537,14 @@ public class TiggoSettingsActivity extends Activity {
         sv.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         contentHost.addView(sv, match());
+        // a quiet cross-fade with a hint of horizontal travel, so sections never snap in
+        sv.setAlpha(0f);
+        sv.setTranslationX(m(26));
+        sv.animate().alpha(1f).translationX(0f).setDuration(240)
+                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0.8f, 0.2f, 1f))
+                .start();
+        titleView.setAlpha(0f);
+        titleView.animate().alpha(1f).setDuration(220).start();
     }
 
     private LinearLayout column() {
@@ -482,7 +557,9 @@ public class TiggoSettingsActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(glass(m(28), cardFill()));
+        c.setBackground(glass(m(32), cardFill()));
+        c.setClipToOutline(true);
+        c.setElevation(m(8));  // soft drop shadow under every card, iOS-style depth
         return c;
     }
 
@@ -496,28 +573,28 @@ public class TiggoSettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(m(30), 0, m(26), 0);
-        row.setMinimumHeight(m(86));
-        row.setBackground(rippleOnly(m(26)));
-        if (ic != null) row.addView(iosIcon(ic, iconColorFor(title), m(50)), lp(m(50), m(50)));
-        TextView t = text(title, 28, false);
+        row.setPadding(m(32), 0, m(28), 0);
+        row.setMinimumHeight(m(104));
+        row.setBackground(rippleOnly(m(28)));
+        if (ic != null) row.addView(iosIcon(ic, iconColorFor(title), m(54)), lp(m(54), m(54)));
+        TextView t = text(title, 29, false);
         LinearLayout.LayoutParams tl = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
         tl.weight = 1f;
-        tl.leftMargin = ic != null ? m(26) : 0;
+        tl.leftMargin = ic != null ? m(28) : 0;
         row.addView(t, tl);
         boolean isOn = value != null && value.equals(TiggoText.t("Вкл"));
         boolean isOff = value != null && value.equals(TiggoText.t("Выкл"));
         if (isOn || isOff) {
-            row.addView(iosSwitch(isOn), lp(m(80), m(40)));  // on / off reads as an iOS switch
+            row.addView(iosSwitch(isOn), lp(m(84), m(42)));  // on / off reads as an iOS switch
         } else if (value != null) {
-            TextView v = text(value, 26, false);
+            TextView v = text(value, 27, false);
             v.setTextColor(0x99EBEBF5);
             row.addView(v, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (chevron && !isOn && !isOff) {
-            LinearLayout.LayoutParams cl = lp(m(30), m(30));
+            LinearLayout.LayoutParams cl = lp(m(32), m(32));
             cl.leftMargin = m(14);
-            row.addView(icon(TiggoIcons.chevron(m(28), 0x66EBEBF5)), cl);
+            row.addView(icon(TiggoIcons.chevron(m(30), 0x66EBEBF5)), cl);
         }
         if (click != null) row.setOnClickListener(click);
         return row;
@@ -527,8 +604,8 @@ public class TiggoSettingsActivity extends Activity {
         View d = new View(this);
         d.setBackgroundColor(0x2EEBEBF5);
         LinearLayout.LayoutParams l = lp(ViewGroup.LayoutParams.MATCH_PARENT, 1);
-        l.leftMargin = m(106);
-        l.rightMargin = m(24);
+        l.leftMargin = m(114);
+        l.rightMargin = m(26);
         d.setLayoutParams(l);
         return d;
     }
@@ -541,6 +618,32 @@ public class TiggoSettingsActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Throwable t2) {
                 toast(TiggoText.t("Настройки недоступны"));
+            }
+        }
+    }
+
+    /** Shows whether this launcher currently handles the home button. */
+    private String homeRoleLabel() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null && getPackageName().equals(ri.activityInfo.packageName)) {
+                return TiggoText.t("Этот лаунчер");
+            }
+        } catch (Throwable ignored) { }
+        return TiggoText.t("Выбрать");
+    }
+
+    /** Opens the system "Default home app" picker (API 21+), falling back to app settings. */
+    private void openHomeLauncherPicker() {
+        try {
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Throwable t2) {
+                openSystem(Settings.ACTION_SETTINGS);
             }
         }
     }
@@ -715,6 +818,9 @@ public class TiggoSettingsActivity extends Activity {
         c.addView(settingRow(TiggoIcons.clockFace(m(52), Color.WHITE), TiggoText.t("Дата и время"), null,
                 v -> openSystem(Settings.ACTION_DATE_SETTINGS), true));
         c.addView(rowDivider());
+        c.addView(settingRow(TiggoIcons.monitor(m(52), Color.WHITE), TiggoText.t("Лаунчер по умолчанию"),
+                homeRoleLabel(), v -> openHomeLauncherPicker(), true));
+        c.addView(rowDivider());
         c.addView(settingRow(TiggoIcons.monitor(m(52), Color.WHITE), TiggoText.t("Открывать приложения в окне"),
                 prefs.getBoolean("tiggo9_window_mode", false) ? TiggoText.t("Вкл") : TiggoText.t("Выкл"), v -> {
                     prefs.edit().putBoolean("tiggo9_window_mode", !prefs.getBoolean("tiggo9_window_mode", false)).apply();
@@ -744,6 +850,9 @@ public class TiggoSettingsActivity extends Activity {
         }
         c.addView(settingRow(TiggoIcons.star(m(52), Color.WHITE), "TIGGO 9 Launcher", "v" + version, null, false));
         c.addView(rowDivider());
+        c.addView(settingRow(Glyphs.get("update", m(52), Color.WHITE), TiggoText.t("Обновления"),
+                TiggoText.t("Проверить"), v -> AppUpdater.manualCheckAndPrompt(this, this::build), true));
+        c.addView(rowDivider());
         c.addView(settingRow(TiggoIcons.dots9(m(52), Color.WHITE), TiggoText.t("Воспроизвести промо-ролик"), null, v -> {
             prefs.edit().putBoolean("tiggo9_play_promo", true).apply();
             finish();
@@ -763,6 +872,7 @@ public class TiggoSettingsActivity extends Activity {
         c.addView(settingRow(null, TiggoText.t("Сбросить оформление"), null, v -> {
             SharedPreferences.Editor ed = prefs.edit();
             ed.remove(TiggoTheme.K_THEME).remove(TiggoTheme.K_ACCENT).remove(TiggoTheme.K_MENU)
+                    .remove(TiggoTheme.K_STYLE)
                     .remove(TiggoTheme.K_CLOCK).remove(TiggoTheme.K_CLOCK_SIZE).remove(TiggoTheme.K_WEATHER);
             for (String id : new String[]{"weather", "nav", "music"}) ed.remove(TiggoTheme.K_WIDGET_OFF + id);
             ed.apply();
@@ -816,36 +926,6 @@ public class TiggoSettingsActivity extends Activity {
         wall.addView(chev, lp(m(56), m(56)));
         wall.setOnClickListener(v -> openSub(this::pageWallpapers));
         addCard(col, wall, 0);
-
-        TextView lab = text(TiggoText.t("Темы оформления"), 34, false);
-        LinearLayout.LayoutParams ll = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ll.topMargin = m(30);
-        ll.bottomMargin = m(14);
-        ll.leftMargin = m(8);
-        col.addView(lab, ll);
-        int cur = TiggoTheme.chosenTheme(this);
-        // four theme cards per row: classic looks, then day / dawn / night / auto
-        for (int row = 0; row * 4 < TiggoTheme.THEME_NAMES.length; row++) {
-            LinearLayout themes = new LinearLayout(this);
-            themes.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = row * 4; i < Math.min(row * 4 + 4, TiggoTheme.THEME_NAMES.length); i++) {
-                LinearLayout.LayoutParams tp = lp(0, m(150));
-                tp.weight = 1f;
-                if (i > row * 4) tp.leftMargin = m(18);
-                themes.addView(themeCard(i, i == cur), tp);
-            }
-            LinearLayout.LayoutParams rl = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (row > 0) rl.topMargin = m(18);
-            col.addView(themes, rl);
-        }
-        if (cur == TiggoTheme.THEME_AUTO) {
-            TextView now = text(TiggoText.t("Сейчас: ") + TiggoText.t(TiggoTheme.THEME_NAMES[TiggoTheme.theme(this)]) + " · " + sunLabel(), 22, false);
-            now.setAlpha(0.8f);
-            LinearLayout.LayoutParams nl = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nl.topMargin = m(12);
-            nl.leftMargin = m(8);
-            col.addView(now, nl);
-        }
 
         LinearLayout list = card();
         boolean glassOn = prefs.getBoolean(TiggoTheme.K_TILE_GLASS, true);
@@ -930,80 +1010,121 @@ public class TiggoSettingsActivity extends Activity {
                     android.widget.Toast.makeText(this, TiggoText.t("Виджеты сброшены"), android.widget.Toast.LENGTH_SHORT).show();
                 }, true));
         list.addView(rowDivider());
-        list.addView(settingRow(TiggoIcons.palette(m(52), Color.WHITE), TiggoText.t("Градиент меню"),
-                TiggoText.t(TiggoTheme.MENU_NAMES[TiggoTheme.get(this, TiggoTheme.K_MENU, 0, 3)]),
-                v -> openSub(() -> pageChoice(TiggoText.t("Градиент меню"), TiggoTheme.MENU_NAMES,
-                        TiggoTheme.get(this, TiggoTheme.K_MENU, 0, 3), i -> {
-                            TiggoTheme.put(this, TiggoTheme.K_MENU, i);
-                            return true;
-                        })), true));
-        list.addView(rowDivider());
-        list.addView(accentRow());
+        list.addView(settingRow(Glyphs.get("scene", m(52), Color.WHITE), TiggoText.t("Стиль интерфейса"),
+                TiggoText.t(TiggoTheme.STYLE_NAMES[TiggoTheme.style(this)]),
+                v -> openSub(this::pageStyle), true));
         addCard(col, list, 22);
         showPage(TiggoText.t("Персонализация"), col);
     }
 
-    private View accentRow() {
+    /** iOS 26 / One UI 8 glass finishes: crystal, liquid, clear, matte and magnifying. */
+    private void pageStyle() {
+        LinearLayout col = column();
+        final int cur = TiggoTheme.style(this);
+
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.HORIZONTAL);
+        preview.setGravity(Gravity.CENTER_VERTICAL);
+        preview.setPadding(m(26), m(22), m(26), m(22));
+        preview.setBackground(glass(m(32), cardFill()));
+        FrameLayout swatch = new FrameLayout(this);
+        swatch.setBackground(styleSwatch(cur, m(28)));
+        swatch.setElevation(m(6));
+        swatch.addView(icon(Glyphs.get("controls", m(48), Color.WHITE)), match());
+        preview.addView(swatch, lp(m(104), m(104)));
+
+        LinearLayout pcol = new LinearLayout(this);
+        pcol.setOrientation(LinearLayout.VERTICAL);
+        TextView pname = text(TiggoText.t(TiggoTheme.STYLE_NAMES[cur]), 32, true);
+        pcol.addView(pname);
+        TextView phint = text(TiggoText.t(TiggoTheme.STYLE_HINTS[cur]), 22, false);
+        phint.setTextColor(0x99EBEBF5);
+        pcol.addView(phint);
+        LinearLayout.LayoutParams pl = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pl.weight = 1f;
+        pl.leftMargin = m(26);
+        preview.addView(pcol, pl);
+        addCard(col, preview, 0);
+
+        LinearLayout list = card();
+        for (int i = 0; i < TiggoTheme.STYLE_NAMES.length; i++) {
+            final int idx = i;
+            if (i > 0) list.addView(rowDivider());
+            list.addView(styleRow(idx, idx == cur));
+        }
+        addCard(col, list, 22);
+
+        LinearLayout lens = card();
+        lens.addView(sliderRow(TiggoText.t("Сила линзы · ") + TiggoTheme.lens(this) + "%", 200,
+                TiggoTheme.lens(this), p -> {
+                    TiggoTheme.setLens(this, p);
+                    return true;
+                }));
+        addCard(col, lens, 22);
+        showPage(TiggoText.t("Стиль интерфейса"), col);
+    }
+
+    private View styleRow(final int idx, boolean selected) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(m(30), 0, m(30), 0);
-        row.setMinimumHeight(m(90));
-        row.addView(icon(TiggoIcons.palette(m(52), Color.WHITE)), lp(m(52), m(52)));
-        TextView t = text(TiggoText.t("Цветовая схема"), 28, false);
-        LinearLayout.LayoutParams tl = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tl.weight = 1f;
-        tl.leftMargin = m(26);
-        row.addView(t, tl);
-        int cur = TiggoTheme.get(this, TiggoTheme.K_ACCENT, 0, TiggoTheme.ACCENTS.length - 1);
-        for (int i = 0; i < TiggoTheme.ACCENTS.length; i++) {
-            final int idx = i;
-            View dot = new View(this);
-            GradientDrawable g = new GradientDrawable();
-            g.setShape(GradientDrawable.OVAL);
-            g.setColor(TiggoTheme.ACCENTS[i]);
-            if (i == cur) g.setStroke(Math.max(2, m(4)), Color.WHITE);
-            dot.setBackground(g);
-            dot.setOnClickListener(v -> {
-                TiggoTheme.put(this, TiggoTheme.K_ACCENT, idx);
-                build();
-            });
-            LinearLayout.LayoutParams dl = lp(m(46), m(46));
-            dl.leftMargin = m(14);
-            row.addView(dot, dl);
-        }
-        return row;
-    }
+        row.setPadding(m(30), m(10), m(28), m(10));
+        row.setMinimumHeight(m(104));
+        row.setBackground(rippleOnly(m(26)));
+        row.setElevation(m(3));
 
-    private View themeCard(final int i, boolean selected) {
-        FrameLayout f = new FrameLayout(this);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, TiggoTheme.THEME_PREVIEW[i]);
-        g.setCornerRadius(m(26));
-        g.setStroke(selected ? Math.max(2, m(4)) : Math.max(1, m(2)), selected ? IOS_BLUE : 0x40FFFFFF);
-        f.setBackground(g);
-        TextView t = text(TiggoText.t(TiggoTheme.THEME_NAMES[i]), 26, true);
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
-        tl.leftMargin = m(20);
-        tl.bottomMargin = m(18);
-        f.addView(t, tl);
+        FrameLayout sw = new FrameLayout(this);
+        sw.setBackground(styleSwatch(idx, m(20)));
+        row.addView(sw, lp(m(68), m(68)));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView name = text(TiggoText.t(TiggoTheme.STYLE_NAMES[idx]), 28, false);
+        col.addView(name);
+        TextView hint = text(TiggoText.t(TiggoTheme.STYLE_HINTS[idx]), 20, false);
+        hint.setTextColor(0x8CEBEBF5);
+        col.addView(hint);
+        LinearLayout.LayoutParams cl = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cl.weight = 1f;
+        cl.leftMargin = m(24);
+        row.addView(col, cl);
+
         if (selected) {
-            TextView check = text("✓", 28, true);
+            TextView check = text("✓", 26, true);
             check.setGravity(Gravity.CENTER);
             GradientDrawable cg = new GradientDrawable();
             cg.setShape(GradientDrawable.OVAL);
-            cg.setColor(IOS_BLUE);
+            cg.setColor(accent());
             check.setBackground(cg);
-            FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(m(44), m(44), Gravity.BOTTOM | Gravity.END);
-            cl.rightMargin = m(14);
-            cl.bottomMargin = m(14);
-            f.addView(check, cl);
+            row.addView(check, lp(m(44), m(44)));
         }
-        f.setOnClickListener(v -> {
-            TiggoTheme.put(this, TiggoTheme.K_THEME, i);
-            build();
+        row.setOnClickListener(v -> {
+            TiggoTheme.put(this, TiggoTheme.K_STYLE, idx);
+            goBack();
+            refreshInPlace();
         });
-        return f;
+        return row;
+    }
+
+    /** A small physical-looking sample of each finish for the picker. */
+    private Drawable styleSwatch(int idx, int radius) {
+        int c1, c2, rim;
+        switch (idx) {
+            case TiggoTheme.STYLE_LIQUID:
+                c1 = 0xD99CC8FF; c2 = 0x6680B6FF; rim = 0xE6FFFFFF; break;
+            case TiggoTheme.STYLE_CLEAR:
+                c1 = 0x2EFFFFFF; c2 = 0x12FFFFFF; rim = 0x80FFFFFF; break;
+            case TiggoTheme.STYLE_MATTE:
+                c1 = 0xF2E4EAF3; c2 = 0xE6C6CFDD; rim = 0x99FFFFFF; break;
+            case TiggoTheme.STYLE_MAGNIFY:
+                c1 = 0xE6CFE2FA; c2 = 0x99A8C6E8; rim = 0xFFFFFFFF; break;
+            default:  // crystal
+                c1 = 0xE6F2F7FF; c2 = 0x99D8E6FA; rim = 0xCCFFFFFF; break;
+        }
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+        g.setCornerRadius(radius);
+        g.setStroke(Math.max(1, m(2)), rim);
+        return g;
     }
 
     /** "Восход 07:48 · Закат 16:21" for the saved weather location. */
@@ -1041,7 +1162,7 @@ public class TiggoSettingsActivity extends Activity {
             c.addView(settingRow(null, TiggoText.t(options[i]), i == current ? "✓" : null, v -> {
                 boolean rebuild = pick.on(idx);
                 goBack();
-                if (rebuild) build();
+                if (rebuild) refreshInPlace();
             }, false));
         }
         addCard(col, c, 0);

@@ -14,8 +14,11 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
+
+import java.lang.reflect.Method;
 
 /**
  * iOS-style "Liquid Glass" surface for the TIGGO 9 screens.
@@ -31,6 +34,15 @@ final class TiggoGlass extends Drawable {
     static Bitmap backdrop;
     /** Even softer and darker copy for full-screen layers (menus, all apps, control center). */
     static Bitmap heavy;
+    /** Downscaled but sharp copy behind the glass: the lens bends real detail, not the blur. */
+    static Bitmap sharp;
+    /**
+     * True while a dimmed layer covers the wallpaper (Control Center, all apps, settings). The
+     * lens then samples the heavily blurred backdrop instead of the sharp screen capture: the
+     * refraction stays visible on every surface, but no stale "print" of the previous screen is
+     * glued to the cards while a list scrolls.
+     */
+    static boolean softLens;
     static int winW = 1;
     static int winH = 1;
     static int originX;
@@ -58,6 +70,24 @@ final class TiggoGlass extends Drawable {
     private BitmapShader shader;
     private Bitmap shaderFor2;
     private BitmapShader shader2;
+    private int styleCache = -1;
+
+    // AGSL liquid-lens (Android 13+). Adapted from Car-Sky-launcher GlassLayout (MIT).
+    private Object agslShader;      // android.graphics.RuntimeShader
+    private final Paint agslPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Bitmap agslFor;
+    private int agslW;
+    private int agslH;
+    private static Method agslSetInput;
+    private static Method agslSetFloat2;
+    private static Method agslSetFloat1;
+    private static boolean agslChecked;
+
+    /** Cached glass finish of the host (crystal / liquid / clear / matte / magnifying). */
+    private int styleNow() {
+        if (styleCache < 0) styleCache = TiggoTheme.styleOf(this);
+        return styleCache;
+    }
 
     TiggoGlass(float radius, int tint, float density) {
         this(radius, tint, density, false);
@@ -132,38 +162,133 @@ final class TiggoGlass extends Drawable {
 
     @Override public void draw(Canvas c) {
         if (box.isEmpty()) return;
-        Bitmap b = useHeavy && heavy != null ? heavy : backdrop;
+        int st = styleNow();
+        boolean frosted = st == TiggoTheme.STYLE_MATTE;
+        Bitmap b = (useHeavy || frosted || softLens) && heavy != null ? heavy : backdrop;
         View v = hostView();
         boolean glassy = b != null && !b.isRecycled() && v != null;
+        float lens = 1f;
+        switch (st) {
+            case TiggoTheme.STYLE_MAGNIFY: lens = 1.17f; break;
+            case TiggoTheme.STYLE_LIQUID: lens = 1.07f; break;
+            case TiggoTheme.STYLE_CRYSTAL: lens = 1.035f; break;
+            case TiggoTheme.STYLE_CLEAR: lens = 1.01f; break;
+            default: lens = 1f; break;
+        }
         if (glassy) {
-            if (b != shaderFor) {
-                shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                body.setShader(shader);
-                shaderFor = b;
-            }
             v.getLocationInWindow(loc);
-            mtx.setScale(winW / (float) b.getWidth(), winH / (float) b.getHeight());
+            Bitmap lensSrc = softLens && heavy != null
+                    ? heavy
+                    : (sharp != null && !sharp.isRecycled() ? sharp : b);
+            mtx.setScale(winW / (float) lensSrc.getWidth(), winH / (float) lensSrc.getHeight());
             mtx.postTranslate(originX - loc[0], originY - loc[1]);
-            if (liquid) mtx.postScale(1.05f, 1.05f, box.centerX(), box.centerY());  // the pane is a lens
-            shader.setLocalMatrix(mtx);
-            c.drawRoundRect(box, r, r, body);
-            if (liquid && bandW > 0f) drawBand(c, b);
-            fill.setColor(tint);
+            if (liquid || lens > 1.001f) mtx.postScale(lens, lens, box.centerX(), box.centerY());
+            float strength = lensStrength(st) * Math.max(0f, TiggoTheme.lensScale);
+            if (softLens) strength *= 0.55f;
+            boolean agsl = GlassLens.agsl(c, lensSrc, mtx, box, r, strength,
+                    chromaFor(st) * (softLens ? 0.35f : 1f), tintMixFor(st));
+            if (!agsl) {
+                if (b != shaderFor) {
+                    shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    body.setShader(shader);
+                    shaderFor = b;
+                }
+                Matrix mb = new Matrix();
+                mb.setScale(winW / (float) b.getWidth(), winH / (float) b.getHeight());
+                mb.postTranslate(originX - loc[0], originY - loc[1]);
+                if (liquid || lens > 1.001f) mb.postScale(lens, lens, box.centerX(), box.centerY());
+                shader.setLocalMatrix(mb);
+                c.drawRoundRect(box, r, r, body);
+                GlassLens.edge(c, lensSrc, mtx, box, r, rimWidth / 1.2f, strength);
+            }
+            int fa = Math.round(Color.alpha(tint) * fillMul(st));
+            fill.setColor((Math.min(255, fa) << 24) | (tint & 0xFFFFFF));
         } else {
             // no picture to blur yet: an opaque-enough frosted fill
             int a = Math.max(Color.alpha(tint), 0xB4);
             fill.setColor((a << 24) | (tint & 0xFFFFFF));
         }
         c.drawRoundRect(box, r, r, fill);
-        if (sheen) c.drawRoundRect(box, r, r, glow);
+        if (sheen && st != TiggoTheme.STYLE_MATTE) {
+            glow.setAlpha(sheenA(st));
+            c.drawRoundRect(box, r, r, glow);
+        }
+        rim.setAlpha(styleRimA(st));
         float in = rimWidth / 2f;
         c.drawRoundRect(box.left + in, box.top + in, box.right - in, box.bottom - in, r - in, r - in, rim);
+        rim.setAlpha(255);
         if (liquid && bandW > 0f) {
             // a thin second line on the inner edge of the band: the thickness of the glass
             float rr = Math.max(0f, r - bandW);
             if (box.width() > bandW * 2f && box.height() > bandW * 2f) {
+                edge.setAlpha(st == TiggoTheme.STYLE_CLEAR ? 120 : 255);
                 c.drawRoundRect(box.left + bandW, box.top + bandW, box.right - bandW, box.bottom - bandW, rr, rr, edge);
             }
+        }
+    }
+
+    /** How much white frost the AGSL lens mixes in on top of our own tint. */
+    private static float tintMixFor(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_CLEAR: return 0.03f;
+            case TiggoTheme.STYLE_MATTE: return 0.10f;
+            case TiggoTheme.STYLE_MAGNIFY: return 0.05f;
+            case TiggoTheme.STYLE_CRYSTAL: return 0.06f;
+            default: return 0.05f;
+        }
+    }
+
+    /** 0..1 refraction strength for each finish (matte stays flat). */
+    private static float lensStrength(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_MAGNIFY: return 1f;
+            case TiggoTheme.STYLE_LIQUID: return 0.85f;
+            case TiggoTheme.STYLE_CRYSTAL: return 0.6f;
+            case TiggoTheme.STYLE_CLEAR: return 0.42f;
+            default: return 0f; // matte stays flat
+        }
+    }
+
+    /** Chromatic fringing per finish. */
+    private static float chromaFor(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_MAGNIFY: return 1f;
+            case TiggoTheme.STYLE_LIQUID: return 0.85f;
+            case TiggoTheme.STYLE_CRYSTAL: return 0.6f;
+            case TiggoTheme.STYLE_CLEAR: return 0.35f;
+            default: return 0.12f;
+        }
+    }
+
+    /** How strongly the tint fills the pane for each finish. */
+    private static float fillMul(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_CLEAR: return 0.42f;
+            case TiggoTheme.STYLE_MATTE: return 1.45f;
+            case TiggoTheme.STYLE_MAGNIFY: return 1.08f;
+            case TiggoTheme.STYLE_CRYSTAL: return 0.82f;
+            default: return 1f;
+        }
+    }
+
+    /** Brightness of the top light lift. */
+    private static int sheenA(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_CLEAR: return 110;
+            case TiggoTheme.STYLE_MAGNIFY: return 205;
+            case TiggoTheme.STYLE_CRYSTAL: return 245;
+            default: return 255;
+        }
+    }
+
+    /** Opacity of the refracting rim. */
+    private static int styleRimA(int st) {
+        switch (st) {
+            case TiggoTheme.STYLE_CLEAR: return 165;
+            case TiggoTheme.STYLE_MATTE: return 150;
+            case TiggoTheme.STYLE_MAGNIFY: return 255;
+            case TiggoTheme.STYLE_CRYSTAL: return 240;
+            default: return 220;
         }
     }
 
@@ -246,9 +371,11 @@ final class TiggoGlass extends Drawable {
             int bw = Math.max(16, w / 7);
             int bh = Math.max(9, h / 7);
             Bitmap blurred = Ui.glassBackdrop(small, bw, bh);
-            Bitmap soft = Ui.blur(blurred, bw / 2, bh / 2, 3, 3);
-            small.recycle();
-            if (blurred == null) return;
+            Bitmap soft = blurred != null ? Ui.blur(blurred, bw / 2, bh / 2, 3, 3) : null;
+            if (blurred == null) {
+                small.recycle();
+                return;
+            }
             if (soft != null) {
                 // darken a little: menus and big panels need contrast for white text
                 Canvas sc = new Canvas(soft);
@@ -262,6 +389,8 @@ final class TiggoGlass extends Drawable {
             winH = h;
             backdrop = blurred;  // old bitmaps are left to the GC: something may still draw them
             heavy = soft;
+            // keep the unblurred downscale (quarter screen) for the lens: real edges to bend
+            sharp = small;
         } catch (Throwable ignored) {
             // keep the previous backdrop
         }

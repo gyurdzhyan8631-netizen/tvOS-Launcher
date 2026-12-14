@@ -635,8 +635,28 @@ final class DynamicIsland extends View {
             mtx.setScale(TiggoGlass.winW / (float) b.getWidth(), TiggoGlass.winH / (float) b.getHeight());
             mtx.postTranslate(TiggoGlass.originX - loc[0], TiggoGlass.originY - loc[1]);
             shader.setLocalMatrix(mtx);
-            body.setAlpha(Math.round(255 * sp));
-            c.drawRoundRect(rect, rad, rad, body);
+
+            // Same Liquid Glass lens as the widgets and the dock: the island is one of the most
+            // visible pieces of glass, so it gets the real edge refraction too.
+            Bitmap lensSrc = TiggoGlass.softLens && TiggoGlass.heavy != null
+                    ? TiggoGlass.heavy
+                    : (TiggoGlass.sharp != null && !TiggoGlass.sharp.isRecycled()
+                            ? TiggoGlass.sharp : b);
+            mtx.setScale(TiggoGlass.winW / (float) lensSrc.getWidth(),
+                    TiggoGlass.winH / (float) lensSrc.getHeight());
+            mtx.postTranslate(TiggoGlass.originX - loc[0], TiggoGlass.originY - loc[1]);
+            float strength = 0.9f * Math.max(0f, TiggoTheme.lensScale);
+            if (TiggoGlass.softLens) strength *= 0.55f;
+            boolean agsl = sp > 0.98f && strength > 0.02f
+                    && GlassLens.agsl(c, lensSrc, mtx, rect, rad, strength,
+                            TiggoGlass.softLens ? 0.3f : 0.8f, 0.05f);
+            if (!agsl) {
+                body.setAlpha(Math.round(255 * sp));
+                c.drawRoundRect(rect, rad, rad, body);
+                if (strength > 0.02f) {
+                    GlassLens.edge(c, lensSrc, mtx, rect, rad, Math.max(1f, 1.6f * u), strength);
+                }
+            }
         }
         // dark-blue tint keeps the white text readable on any wallpaper
         tintP.setColor(glassy ? 0xFF12182A : 0xFF1B2030);

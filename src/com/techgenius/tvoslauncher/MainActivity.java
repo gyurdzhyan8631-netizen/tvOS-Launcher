@@ -255,6 +255,7 @@ public class MainActivity extends Activity {
             langPrefs.edit().putBoolean("tiggo9_ru_default", true).apply();
         }
         prefs = Profiles.homePrefs(this);
+        TiggoTheme.loadLens(this);
         String initLang = getIntent() != null ? getIntent().getStringExtra("lang") : null;
         if (initLang != null && !initLang.isEmpty()) {
             I18n.setLang(this, initLang);
@@ -1051,7 +1052,10 @@ public class MainActivity extends Activity {
         syncClassicClockAndWeatherUi();
         if (scenes && sceneHome != null) {
             Bitmap bg = sceneHome.sceneView.getCurrentBgBitmap();
-            if (bg != null) glassBg = Ui.glassBackdrop(bg, 192, 108);
+            if (bg != null) {
+                glassBg = Ui.glassBackdrop(bg, 192, 108);
+                TiggoGlass.sharp = Bitmap.createScaledBitmap(bg, 480, 270, true);
+            }
             sceneHome.focusDock(sceneHome.focusedDockIdx);
         } else {
             focusIndex(focusedIndex);
@@ -1246,6 +1250,8 @@ public class MainActivity extends Activity {
         if (oldWp != null && oldWp != wp && !oldWp.isRecycled()) oldWp.recycle();
         Bitmap oldBlur = wallBlur;
         wallBlur = Ui.glassBackdrop(wp, 192, 108);
+        // sharp downscale for the glass lens (edge refraction bends real detail)
+        TiggoGlass.sharp = Bitmap.createScaledBitmap(wp, 480, 270, true);
         if (!heroShown || heroBlur == null) glassBg = wallBlur;
         if (oldBlur != null && oldBlur != wallBlur && !oldBlur.isRecycled()) oldBlur.recycle();
         invalidateGlass();
@@ -1760,13 +1766,16 @@ public class MainActivity extends Activity {
             Bitmap b = backdrop != null ? backdrop.get() : null;
             Object cb = getCallback();
             if (cb instanceof View) ((View) cb).getLocationOnScreen(loc);
+            Bitmap sharp = TiggoGlass.sharp;
+            Bitmap lensSrc = TiggoGlass.softLens
+                    ? b
+                    : (sharp != null && !sharp.isRecycled() ? sharp : b);
+            float strength = Math.max(0f, TiggoTheme.lensScale)
+                    * Math.min(1f, 0.5f + lens / (16f * Math.max(1f, density)));
+            if (TiggoGlass.softLens) strength *= 0.55f;
             if (b != null && !b.isRecycled()) {
                 if (b != shaderFor) {
                     shader1 = new android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                    if (!adaptive && lens > 0) {
-                        shader2 = new android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                        lens1.setShader(shader2);
-                    }
                     body.setShader(shader1);
                     shaderFor = b;
                     matFor = null;
@@ -1793,15 +1802,24 @@ public class MainActivity extends Activity {
                     matBoxW = box.width();
                     matBoxH = box.height();
                     place(shader1, b, 1f);
-                    if (!adaptive && lens > 0 && shader2 != null) {
-                        place(shader2, b, 1.04f);
-                    }
                 }
-                c.drawRoundRect(box, r, r, body);
-                if (!adaptive && lens > 0 && shader2 != null) {
-                    float w1 = lens1.getStrokeWidth();
-                    tmp.set(box.left + w1 / 2, box.top + w1 / 2, box.right - w1 / 2, box.bottom - w1 / 2);
-                    c.drawRoundRect(tmp, r - w1 / 2, r - w1 / 2, lens1);
+                boolean agsl = false;
+                if (lensSrc != null && strength > 0.02f) {
+                    // bitmap -> canvas local mapping for the sharp backdrop
+                    m.reset();
+                    m.setScale(screenW / (float) lensSrc.getWidth(), screenH / (float) lensSrc.getHeight());
+                    m.postTranslate(-loc[0], -loc[1]);
+                    agsl = GlassLens.agsl(c, lensSrc, m, box, r, strength,
+                            TiggoGlass.softLens ? 0.3f : 0.8f, 0.05f);
+                }
+                if (!agsl) {
+                    c.drawRoundRect(box, r, r, body);
+                    if (lensSrc != null && strength > 0.02f && (lensSrc != b || TiggoGlass.softLens)) {
+                        m.reset();
+                        m.setScale(screenW / (float) lensSrc.getWidth(), screenH / (float) lensSrc.getHeight());
+                        m.postTranslate(-loc[0], -loc[1]);
+                        GlassLens.edge(c, lensSrc, m, box, r, density, strength);
+                    }
                 }
             } else if (!lit && minBlack > 0) {
                 fill.setColor((minBlack << 24) | 0x161822);
@@ -2393,6 +2411,7 @@ public class MainActivity extends Activity {
                 if (bd != null) crossfadeHero(bd, dir);
                 if (bdBlur != null) {
                     heroBlur = bdBlur;
+                    if (bd != null) TiggoGlass.sharp = Bitmap.createScaledBitmap(bd, 480, 270, true);
                     if (heroShown) {
                         glassBg = heroBlur;
                         invalidateGlass();
@@ -3713,6 +3732,18 @@ public class MainActivity extends Activity {
             return true;
         }
         if (launchOverlay != null) return true;
+        // Remote shortcuts: Settings / Info / Guide always toggle the Control Center, so the shade
+        // can be opened from a sofa remote without any touch gesture.
+        if (tiggoHome != null && ev.getAction() == KeyEvent.ACTION_UP
+                && pickerLayer == null && menuLayer == null) {
+            int ccKey = ev.getKeyCode();
+            if (ccKey == KeyEvent.KEYCODE_SETTINGS || ccKey == KeyEvent.KEYCODE_INFO
+                    || ccKey == KeyEvent.KEYCODE_GUIDE) {
+                if (tiggoHome.isControlCenterOpen()) tiggoHome.closeControlCenter();
+                else tiggoHome.openControlCenter();
+                return true;
+            }
+        }
         // Touch-only car build: arrow keys / OK from a stray remote or keyboard do nothing.
         boolean typing = getCurrentFocus() instanceof android.widget.EditText;
         if (tiggoHome != null && pickerLayer == null && menuLayer == null && !typing) {
@@ -3811,6 +3842,11 @@ public class MainActivity extends Activity {
             if (!down) {
                 int i = tiles.indexOf(getCurrentFocus());
                 if (i >= 0 && !FOLDER_KEY.equals(shown.get(i).key)) showOptions(i);
+                else if (tiggoHome != null) {
+                    // no tile under focus: MENU becomes the Control Center toggle
+                    if (tiggoHome.isControlCenterOpen()) tiggoHome.closeControlCenter();
+                    else tiggoHome.openControlCenter();
+                }
             }
             return true;
         }
