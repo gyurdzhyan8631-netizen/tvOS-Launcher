@@ -48,6 +48,23 @@ final class Glyphs {
                 p.setStyle(Paint.Style.FILL);
                 c.drawCircle(m, s * 0.78f, s * 0.06f, p);
                 break;
+            case "hotspot":
+                // broadcast node with waves on both sides (personal hotspot)
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(s * 0.075f);
+                for (int i = 0; i < 2; i++) {
+                    float rad = s * (0.18f + 0.14f * i);
+                    r.set(m - rad, s * 0.52f - rad, m + rad, s * 0.52f + rad);
+                    c.drawArc(r, -145, 110, false, p);
+                    c.drawArc(r, 35, 110, false, p);
+                }
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(m, s * 0.52f, s * 0.09f, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(s * 0.075f);
+                c.drawLine(m, s * 0.62f, m, s * 0.84f, p);
+                c.drawLine(s * 0.34f, s * 0.84f, s * 0.66f, s * 0.84f, p);
+                break;
             case "ethernet":  // three linked network nodes
                 p.setStrokeWidth(s * 0.075f);
                 c.drawLine(m, s * 0.36f, m, s * 0.5f, p);

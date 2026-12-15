@@ -239,9 +239,27 @@ final class Weather {
                 } else {
                     double[] ll = new double[2];
                     String own = deviceLocate(c, ll);  // the car's own position first (GPS / network)
-                    place = own != null ? own : locate(ll);
-                    lat = ll[0];
-                    lon = ll[1];
+                    if (own != null && !own.trim().isEmpty()) {
+                        place = own;
+                        lat = ll[0];
+                        lon = ll[1];
+                    } else if (own != null) {
+                        // Coordinates are known, but reverse-geocoding returned no city name.
+                        // Keep the GPS coordinates and only try to resolve a display name.
+                        lat = ll[0];
+                        lon = ll[1];
+                        place = locateNameOnly();
+                        if (place == null) place = "";
+                    } else {
+                        place = locate(ll);
+                        lat = ll[0];
+                        lon = ll[1];
+                    }
+                    // Keep previous auto name as last-resort display (coords are already correct).
+                    if ((place == null || place.trim().isEmpty()) && !manual(c)) {
+                        String prev = p.getString(K_PLACE, "");
+                        if (prev != null && !prev.trim().isEmpty()) place = prev.trim();
+                    }
                 }
                 boolean f = units(c).equals("f");
                 // The chosen source first, then the others.
@@ -598,7 +616,7 @@ final class Weather {
         }
     }
 
-    /** City name for a position (system geocoder, then a free web service). */
+    /** City name for a position (system geocoder, then free web services). */
     private static String reverse(Context c, double lat, double lon) {
         try {
             if (android.location.Geocoder.isPresent()) {
@@ -609,12 +627,14 @@ final class Weather {
                     String n = ad.getLocality();
                     if (n == null || n.isEmpty()) n = ad.getSubAdminArea();
                     if (n == null || n.isEmpty()) n = ad.getAdminArea();
-                    if (n != null && !n.isEmpty()) return n;
+                    if (n == null || n.isEmpty()) n = ad.getSubLocality();
+                    if (n != null && !n.trim().isEmpty()) return n.trim();
                 }
             }
         } catch (Throwable ignored) {
-            // fall back to the web service
+            // fall back to web services
         }
+        // 1) BigDataCloud (RU name)
         try {
             JSONObject j = new JSONObject(get(String.format(Locale.US,
                     "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=%.5f&longitude=%.5f&localityLanguage=ru",
@@ -622,10 +642,28 @@ final class Weather {
             String n = j.optString("city", "");
             if (n.isEmpty()) n = j.optString("locality", "");
             if (n.isEmpty()) n = j.optString("principalSubdivision", "");
-            return n;
-        } catch (Throwable t) {
-            return "";
-        }
+            if (!n.trim().isEmpty()) return n.trim();
+        } catch (Throwable ignored) { }
+
+        // 3) Nominatim (OSM) reverse
+        try {
+            JSONObject j = new JSONObject(get(String.format(Locale.US,
+                    "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.5f&lon=%.5f&accept-language=ru",
+                    lat, lon)));
+            JSONObject a = j.optJSONObject("address");
+            if (a != null) {
+                String n = a.optString("city", "");
+                if (n.isEmpty()) n = a.optString("town", "");
+                if (n.isEmpty()) n = a.optString("village", "");
+                if (n.isEmpty()) n = a.optString("hamlet", "");
+                if (n.isEmpty()) n = a.optString("municipality", "");
+                if (n.isEmpty()) n = a.optString("state", "");
+                if (!n.trim().isEmpty()) return n.trim();
+            }
+            String dn = j.optString("name", "");
+            if (!dn.trim().isEmpty()) return dn.trim();
+        } catch (Throwable ignored) { }
+        return "";
     }
 
     /** Approximate location from the internet address; returns the city name. */
@@ -644,6 +682,23 @@ final class Weather {
             }
         }
         throw last != null ? last : new Exception("No location");
+    }
+
+    /** Best-effort city name by IP only (no coordinates). Used when GPS coords are known but name is missing. */
+    private static String locateNameOnly() {
+        String[] services = {"https://ipapi.co/json/", "https://ipwho.is/", "https://get.geojs.io/v1/ip/geo.json"};
+        for (String url : services) {
+            try {
+                JSONObject j = new JSONObject(get(url));
+                if (j.optBoolean("error") || !j.optBoolean("success", true)) continue;
+                String n = j.optString("city", "");
+                if (n == null || n.trim().isEmpty()) n = j.optString("locality", "");
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            } catch (Throwable ignored) {
+                // try next
+            }
+        }
+        return "";
     }
 
     static final class Place {

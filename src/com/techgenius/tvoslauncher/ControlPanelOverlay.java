@@ -477,6 +477,13 @@ public final class ControlPanelOverlay {
                 openBluetoothSettings(c);
             }, false));
         }
+        if (isItemEnabled(c, ITEM_HOTSPOT)) {
+            capsules.add(new CapsuleSpec("hotspot", I18n.s(c, "Hotspot", "Erişim Noktası"),
+                    () -> hotspotState(c), v -> {
+                        dismissAll(c);
+                        openHotspotSettings(c);
+                    }, false));
+        }
         if (isItemEnabled(c, ITEM_MEMORY)) {
             capsules.add(new CapsuleSpec("memory", I18n.s(c, "Memory", "Bellek"), () -> memoryState(c), v -> {
                 dismissAll(c);
@@ -1010,6 +1017,72 @@ public final class ControlPanelOverlay {
 
     // ---------------------------------------------------------------- Live States & Actions
 
+    private static String hotspotState(Context c) {
+        int n = hotspotClients(c);
+        if (n > 0) return String.valueOf(n); // show connected device count
+        return hotspotEnabled(c) ? I18n.s(c, "On", "Açık") : I18n.s(c, "Off", "Kapalı");
+    }
+
+    private static boolean hotspotEnabled(Context c) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return false;
+            java.lang.reflect.Method m = wm.getClass().getDeclaredMethod("isWifiApEnabled");
+            Object r = m.invoke(wm);
+            return r instanceof Boolean && (Boolean) r;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Best-effort count of devices connected to the hotspot (0 when unknown/off). */
+    public static int hotspotClients(Context c) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return 0;
+            try {
+                java.lang.reflect.Method m = wm.getClass().getDeclaredMethod("getTetheredClients");
+                Object r = m.invoke(wm);
+                if (r instanceof java.util.List) return ((java.util.List<?>) r).size();
+            } catch (Throwable ignored) { }
+            // Fallback: count arp entries on common AP interfaces
+            java.io.File arp = new java.io.File("/proc/net/arp");
+            if (!arp.exists()) return 0;
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(arp));
+            try {
+                String line; int n = 0; boolean first = true;
+                while ((line = br.readLine()) != null) {
+                    if (first) { first = false; continue; }
+                    String[] p = line.trim().split("\\s+");
+                    if (p.length >= 6) {
+                        String mac = p[3];
+                        String flags = p[2];
+                        String iface = p[p.length - 1];
+                        if (mac != null && mac.contains(":") && !"00:00:00:00:00:00".equals(mac)
+                                && !"0x0".equals(flags)
+                                && (iface.startsWith("ap") || iface.startsWith("swlan") || iface.startsWith("wlan") || iface.startsWith("softap") || iface.startsWith("rndis"))) {
+                            n++;
+                        }
+                    }
+                }
+                return n;
+            } finally { br.close(); }
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    public static void openHotspotSettings(Context c) {
+        // Direct to the hotspot/tethering settings screen.
+        Intent tether = new Intent("android.settings.TETHER_SETTINGS");
+        Intent ap = new Intent("android.settings.WIFI_AP_SETTINGS");
+        Intent hotspot = new Intent();
+        hotspot.setComponent(new android.content.ComponentName(
+                "com.android.settings", "com.android.settings.TetherSettings"));
+        if (startExternal(c, tether, ap, hotspot, new Intent(Settings.ACTION_WIRELESS_SETTINGS))) return;
+        openWifiSettings(c);
+    }
+
     public static String wifiState(Context c) {
         try {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
@@ -1242,6 +1315,7 @@ public final class ControlPanelOverlay {
     public static final String ITEM_SETTINGS = "settings";
     public static final String ITEM_SEARCH = "search";
     public static final String ITEM_WEATHER_PANEL = "weather_panel";
+    public static final String ITEM_HOTSPOT = "hotspot";
 
     public static final String[][] ALL_CP_ITEMS = {
         {ITEM_WIFI, "Wi-Fi", "Wi-Fi"},
@@ -1257,7 +1331,8 @@ public final class ControlPanelOverlay {
         {ITEM_SETTINGS, "Settings Shortcut", "Ayarlar Kısayolu"},
         {ITEM_SEARCH, "Search / Assistant Shortcut", "Arama / Asistan Kısayolu"},
         {ITEM_WEATHER_PANEL, "Weather Panel (Current & Tomorrow)", "Hava Durumu Paneli (Şimdi ve Yarın)"}
-    };
+    ,
+        {ITEM_HOTSPOT, "Hotspot", "Kisisel Erisim Noktasi"}};
 
     public static android.content.SharedPreferences cpPrefs(Context c) {
         return c.getSharedPreferences(PREFS_CP, Context.MODE_PRIVATE);

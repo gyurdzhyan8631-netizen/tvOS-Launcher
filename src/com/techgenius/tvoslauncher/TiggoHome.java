@@ -203,6 +203,10 @@ final class TiggoHome extends FrameLayout {
     private View dockPulseTile;
     private View logoView;
     private TextView greetView;
+    private View greetRowView;
+    private ImageView greetWeatherIcon;
+    private TextView greetTemp;
+    private TextView greetCity;
     private TextView cellText;
     private List<MainActivity.AppEntry> dockPool = new ArrayList<>();
     private FrameLayout promoLayer;
@@ -716,13 +720,39 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         logoView = logo;
 
-        greetView = text(greetingText(), 38, true);
+        LinearLayout greetRow = new LinearLayout(host);
+        greetRow.setOrientation(LinearLayout.HORIZONTAL);
+        greetRow.setGravity(Gravity.CENTER_VERTICAL);
+        greetRow.setAlpha(greetOn ? 1f : 0f);
+        greetView = text(greetingText(), 24, true);
         greetView.setSingleLine(true);
-        greetView.setLetterSpacing(0.05f);
+        greetView.setLetterSpacing(0.04f);
         greetView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        greetView.setAlpha(greetOn ? 1f : 0f);
-        header.addView(greetView, new FrameLayout.LayoutParams(
+        greetRow.addView(greetView, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView sep = text("|", 20, false);
+        sep.setAlpha(0.45f);
+        sep.setPadding(m(14), 0, m(14), 0);
+        greetRow.addView(sep, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        greetCity = text("", 22, false);
+        greetCity.setSingleLine(true);
+        greetCity.setAlpha(0.92f);
+        greetRow.addView(greetCity, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        greetWeatherIcon = new ImageView(host);
+        greetWeatherIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        greetWeatherIcon.setAlpha(0.95f);
+        LinearLayout.LayoutParams wlp = lp(m(28), m(28));
+        wlp.leftMargin = m(10);
+        greetRow.addView(greetWeatherIcon, wlp);
+        greetTemp = text("", 22, false);
+        greetTemp.setAlpha(0.92f);
+        greetTemp.setPadding(m(8), 0, 0, 0);
+        greetRow.addView(greetTemp, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        greetRow.setOnClickListener(v -> host.showWeather());
+        greetRow.setClickable(true);
+        greetRowView = greetRow;
+        header.addView(greetRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        updateGreetingWeather();
         return header;
     }
 
@@ -742,6 +772,40 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         if (!next.contentEquals(greetView.getText())) greetView.setText(next);
     }
 
+    /** Real-time weather icon + temperature next to the greeting (from location). */
+    private void updateGreetingWeather() {
+        if (greetTemp == null || greetWeatherIcon == null) return;
+        Weather.Data d = Weather.cached(host);
+        boolean have = d != null && Weather.enabled(host);
+        if (greetCity != null) {
+            String city = (have && d.place != null && !d.place.trim().isEmpty())
+                    ? d.place.trim()
+                    : (Weather.manual(host) ? Weather.place(host) : "");
+            if (city == null) city = "";
+            greetCity.setText(city);
+            greetCity.setVisibility(city.isEmpty() ? GONE : VISIBLE);
+        }
+        if (!have) {
+            greetWeatherIcon.setImageBitmap(Glyphs.get("cloud", m(28), WHITE));
+            greetWeatherIcon.setAlpha(0.55f);
+            greetTemp.setText(TiggoText.t("--°"));
+            greetTemp.setAlpha(0.55f);
+            return;
+        }
+        greetWeatherIcon.setAlpha(0.95f);
+        greetTemp.setAlpha(0.92f);
+        String unit = "f".equals(Weather.units(host)) ? "°F" : "°C";
+        greetTemp.setText((d.temp > 0 ? "+" : "") + d.temp + unit);
+        greetWeatherIcon.setImageBitmap(WeatherIcons.get(d.code, d.day, m(28)));
+    }
+    /** Shows connected hotspot client count near the Wi-Fi capsule (0 hides the badge). */
+    void setHotspotClients(int count) {
+        if (count < 0) count = 0;
+        if (hotspotBadge == null || count == hotspotClients) return;
+        hotspotClients = count;
+        hotspotBadge.setText(count > 9 ? "9+" : String.valueOf(count));
+        hotspotBadge.setVisibility(count > 0 ? VISIBLE : GONE);
+    }
     /** Logo and greeting are mutually exclusive; the slot itself always listens for a long press. */
     private void applyHeaderVisibility(boolean animate) {
         boolean logoOn = host.prefs.getBoolean(PREF_LOGO_ON, true);
@@ -756,7 +820,16 @@ private Drawable heavyGlass(int radiusPx, int tint) {
                 logoView.setAlpha(logoA);
             }
         }
-        if (greetView != null) {
+        if (greetRowView != null) {
+            updateGreeting();
+            updateGreetingWeather();
+            if (animate) {
+                greetRowView.animate().cancel();
+                greetRowView.animate().alpha(greetA).setDuration(200).start();
+            } else {
+                greetRowView.setAlpha(greetA);
+            }
+        } else if (greetView != null) {
             updateGreeting();
             if (animate) {
                 greetView.animate().cancel();
@@ -819,18 +892,19 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         wifiLabel.setPadding(0, 0, 0, 0);
         wifiGroup.addView(wifiLabel);
 
-        hotspotBadge = text("", 13, true);
-        hotspotBadge.setTextColor(0xFF1C1C1E);
+        hotspotBadge = text("", 10, true);
+        hotspotBadge.setTextColor(0xFFEAF6FF);
         hotspotBadge.setGravity(Gravity.CENTER);
-        hotspotBadge.setPadding(0, 0, 0, 0);
         GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setShape(GradientDrawable.OVAL);
-        badgeBg.setColor(0xFFFFD60A);
-        badgeBg.setStroke(Math.max(1, m(1)), 0x66FFFFFF);
+        badgeBg.setCornerRadius(m(9));
+        badgeBg.setColor(0x8A1A2330);
+        badgeBg.setStroke(Math.max(1, m(1)), 0x55FFFFFF);
         hotspotBadge.setBackground(badgeBg);
+        hotspotBadge.setMinWidth(m(18));
+        hotspotBadge.setPadding(m(5), 0, m(5), 0);
         hotspotBadge.setVisibility(GONE);
-        LinearLayout.LayoutParams badgeLp = lp(m(22), m(22));
-        badgeLp.leftMargin = m(8);
+        LinearLayout.LayoutParams badgeLp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, m(18));
+        badgeLp.leftMargin = m(6);
         wifiGroup.addView(hotspotBadge, badgeLp);
 
         wifiGroup.setOnClickListener(v -> openSettings(Settings.ACTION_WIFI_SETTINGS));
@@ -1286,10 +1360,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
 
     /** Shows how many devices are connected to the hotspot (count -1 = unknown, keep what is shown). */
     private void onHotspot(int count) {
-        if (count < 0 || hotspotBadge == null || count == hotspotClients) return;
-        hotspotClients = count;
-        hotspotBadge.setText(count > 9 ? "9+" : String.valueOf(count));
-        hotspotBadge.setVisibility(count > 0 ? VISIBLE : GONE);
+        setHotspotClients(count);
     }
 
     private final Runnable ticker = new Runnable() {
@@ -1796,6 +1867,7 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         boolean have = d != null && Weather.enabled(host);
         tintWeather(d, have);
         updateSky(d, have);
+        updateGreetingWeather();
         for (Runnable r : new ArrayList<>(boardWeather)) r.run();
         if (weatherStyle() == 0) {
             refreshWeatherBlocks(d, have);
@@ -2215,19 +2287,25 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             }
             // carousel: the icon in the middle of the dock is the biggest
             float lift = 1f;
+            float center = 0f;
             if (scrolls) {
-                float t2 = (cx - vw / 2f) / (slotW * 1.2f);
-                lift = 1f + 0.16f * (float) Math.exp(-t2 * t2);
+                float t2 = (cx - vw / 2f) / (slotW * 1.15f);
+                center = (float) Math.exp(-t2 * t2);
+                lift = 1f + 0.24f * center; // slightly larger center icon while scrolling
             }
             float scale = (0.68f + 0.32f * edge) * Math.max(lift, mag);
+            scale = Math.min(scale, 1.18f); // keep inside dock bar bounds
             float alpha = 0.3f + 0.7f * edge;
+            float ty = scrolls ? -m(2) * center : 0f;
             if (animate) {
-                tile.animate().scaleX(scale).scaleY(scale).setDuration(160).start();
+                tile.animate().scaleX(scale).scaleY(scale).translationY(ty).setDuration(160).start();
                 slot.animate().alpha(alpha).setDuration(160).start();
             } else {
                 tile.animate().cancel();
+                slot.animate().cancel();
                 tile.setScaleX(scale);
                 tile.setScaleY(scale);
+                tile.setTranslationY(ty);
                 slot.setAlpha(alpha);
             }
         }
@@ -2821,9 +2899,9 @@ private Drawable heavyGlass(int radiusPx, int tint) {
         int rowY = top + 2 * (u + gap);
         root.addView(ccTile(Glyphs.get("scene", m(54), WHITE), styleShortName(), v -> cycleStyle()),
                 pos(u, u, left, rowY));
-        root.addView(ccTile(TiggoIcons.monitor(m(54), WHITE), TiggoText.t("Обои"), v -> {
+                root.addView(ccTile(Glyphs.get("hotspot", m(54), WHITE), TiggoText.t("Точка доступа"), v -> {
             closeControlCenter();
-            openWallpaperSheet();
+            ControlPanelOverlay.openHotspotSettings(host);
         }), pos(u, u, left + (u + gap), rowY));
         root.addView(ccTile(TiggoIcons.navigation(m(54), WHITE), TiggoText.t("Навигация"), v -> {
             closeControlCenter();
@@ -4593,26 +4671,9 @@ private Drawable heavyGlass(int radiusPx, int tint) {
             col.addView(time, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        skyDate = text("", 38, true);
-        skyDate.setShadowLayer(m(8), 0, m(2), 0x66000000);
-        LinearLayout.LayoutParams dl = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dl.topMargin = m(6);
-        dl.leftMargin = m(6);
-        col.addView(skyDate, dl);
-        skyInfo = text("", 30, false);
-        skyInfo.setTypeface(Ui.font(host, "medium"));
-        skyInfo.setShadowLayer(m(8), 0, m(2), 0x66000000);
-        LinearLayout.LayoutParams il = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        il.topMargin = m(10);
-        il.leftMargin = m(6);
-        col.addView(skyInfo, il);
-        skySun = text("", 24, false);
-        skySun.setAlpha(0.88f);
-        skySun.setShadowLayer(m(8), 0, m(2), 0x66000000);
-        LinearLayout.LayoutParams sl = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = m(8);
-        sl.leftMargin = m(6);
-        col.addView(skySun, sl);
+        skyDate = null;
+        skyInfo = null;
+        skySun = null;
         col.setOnClickListener(v -> host.showWeather());
         col.setOnLongClickListener(v -> {
             openSkySheet();
@@ -4668,29 +4729,8 @@ private Drawable heavyGlass(int radiusPx, int tint) {
     }
 
     private void updateSkyText() {
-        if (skyDate == null) return;
-        Locale ru = new Locale("ru");
-        String raw = new SimpleDateFormat("EEEE, d MMMM", ru).format(new Date());
-        skyDate.setText(raw.isEmpty() ? raw : raw.substring(0, 1).toUpperCase(ru) + raw.substring(1));
-        if (skySun == null) return;
-        try {
-            Calendar cal = Calendar.getInstance();
-            double[] sun = TiggoTheme.sunTimes(host, cal);
-            if (Double.isNaN(sun[0])) {
-                skySun.setText(sun[1] > 0 ? TiggoText.t("Полярный день") : TiggoText.t("Полярная ночь"));
-                return;
-            }
-            double now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-            String line;
-            if (now < sun[0]) line = TiggoText.t("Восход в ") + hm(sun[0]) + "  ·  " + TiggoText.t("через ") + span(sun[0] - now);
-            else if (now < sun[1]) line = TiggoText.t("Закат в ") + hm(sun[1]) + "  ·  " + TiggoText.t("через ") + span(sun[1] - now);
-            else line = TiggoText.t("Восход в ") + hm(sun[0]) + "  ·  " + TiggoText.t("через ") + span(sun[0] + 24 * 60 - now);
-            skySun.setText(line);
-        } catch (Throwable t) {
-            skySun.setText("");
-        }
+        // City/date/sunrise block removed from under the clock; city is shown in the top greeting.
     }
-
     private static String hm(double minutes) {
         int mm = (int) Math.round(minutes) % (24 * 60);
         return String.format(Locale.US, "%02d:%02d", mm / 60, mm % 60);
